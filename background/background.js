@@ -36,6 +36,17 @@ function Background(protectedMemory, localMemory, settings) {
       setIgnoreExpired(changes.ignoreExpired.newValue);
       updateBadgeForTab();
     }
+    /*
+     * Leaving "remember forever" must drop the vault copy immediately instead of
+     * waiting for the next forgetStuff sweep (up to two minutes, longer while the
+     * worker is idle). Reading is already gated in Unlock.vue, so this is about
+     * not keeping a decryptable copy on disk for a setting that no longer allows
+     * one. Handled here rather than at the call sites so every path - the slider,
+     * a settings import, anything else - is covered.
+     */
+    if (area === 'local' && changes.rememberPeriod && changes.rememberPeriod.newValue !== -2) {
+      localMemory.clearData('secureCache.entries').catch(function () {});
+    }
   });
   chrome.runtime.onInstalled.addListener(settings.upgrade);
   chrome.runtime.onStartup.addListener(forgetStuff);
