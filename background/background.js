@@ -49,6 +49,21 @@ function Background(protectedMemory, localMemory, settings) {
     }
   });
   chrome.runtime.onInstalled.addListener(settings.upgrade);
+
+  /*
+   * Older builds wrote the local vault copy in every remember mode, so an
+   * upgraded profile may still hold one that the current setting does not
+   * authorise. Writes no longer create one and reads refuse to use one, so a
+   * single sweep when the extension updates is enough - this deliberately does
+   * not become periodic work on the already-running forgetStuff alarm.
+   */
+  chrome.runtime.onInstalled.addListener(function (details) {
+    if (details.reason !== 'update') return;
+    chrome.storage.local.get('rememberPeriod', function (items) {
+      if (items.rememberPeriod === -2) return;
+      localMemory.clearData('secureCache.entries').catch(function () {});
+    });
+  });
   chrome.runtime.onStartup.addListener(forgetStuff);
 
   //keep saved state for the popup for as long as we are alive (not long):
@@ -715,9 +730,6 @@ function Background(protectedMemory, localMemory, settings) {
           }
         }).catch(function() {});
       } else {
-        // Not "forever": no vault copy may stay in local storage (older builds wrote
-        // one on every edit, and the popup opened it without the master password).
-        localMemory.clearData('secureCache.entries').catch(function () {});
         // The vault is locked now: stamp the cross instead of leaving the last
         // match count (or a blank badge) behind on every tab.
         protectedMemory
