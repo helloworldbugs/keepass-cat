@@ -264,8 +264,15 @@ function WebdavFileManager(settings) {
   }
 
   /**
-   * Return Promise --> Server GUID
+   * Adds a server, or refreshes the one that already holds this URL and user.
+   *
+   * The stored serverId must survive a password change: the saved database choice
+   * refers to it, and a new row would leave that choice pointing at nothing.
+   * Duplicate rows left by older builds are collapsed here rather than carried
+   * forward, since every one of them is a serverId that can orphan a selection.
+   *
    * @param {Object:ServerInfo} serverInfo
+   * @returns {Promise<Object:ServerInfo>} the stored server, including its serverId
    */
   function addServer(url, username, password) {
     let client = createClient(url, {
@@ -282,14 +289,18 @@ function WebdavFileManager(settings) {
       };
       return settings.getSetWebdavServerList().then((serverList) => {
         serverList = serverList.length ? serverList : [];
-        let matches = serverList.filter((elem, i, a) => {
+        let matches = serverList.filter((elem) => {
           return elem.url == serverInfo.url && elem.username == serverInfo.username;
         });
-        if (matches.length == 1) {
-          // Same account: update the password in place so its serverId (and the
-          // database chosen from it) stays valid.
-          matches[0].password = serverInfo.password;
-          return settings.getSetWebdavServerList(serverList).then(() => matches[0]);
+        if (matches.length) {
+          // Keep the first (its serverId is the one any existing choice refers to),
+          // refresh the password, and drop the rest so they cannot orphan anything.
+          // The kept row stays where it was: reordering the list would look like a
+          // different server to the user.
+          let kept = matches[0];
+          kept.password = serverInfo.password;
+          serverList = serverList.filter((elem) => elem === kept || matches.indexOf(elem) < 0);
+          return settings.getSetWebdavServerList(serverList).then(() => kept);
         } else {
           let newId = guid();
           serverInfo['serverId'] = newId;
@@ -345,11 +356,26 @@ function WebdavFileManager(settings) {
           return settings.getSetWebdavDirectoryMap(dirMap);
         });
       })
-      .then(() => settings.getCurrentDatabaseChoice())
-      .then((choice) => {
-        // Otherwise the selection points at a server that is gone: "Database no longer exists".
-        if (choice && choice.providerKey === 'webdav' && choice.passwordFile.serverId === serverId)
-          return settings.disableDatabaseProvider(exports);
+      .then(() => {
+        // Scoped to the selection cleanup, so a failure to write the server list
+        // above still reaches the caller (the row would otherwise look removed).
+        return settings
+          .getCurrentDatabaseChoice()
+          .then((choice) => {
+            // Otherwise the selection points at a server that is gone: "Database no longer exists".
+            // A malformed choice must not throw: the caller has no catch, so a
+            // rejection here would be silent.
+            if (
+              choice &&
+              choice.providerKey === 'webdav' &&
+              choice.passwordFile &&
+              choice.passwordFile.serverId === serverId
+            )
+              return settings.disableDatabaseProvider(exports);
+          })
+          .catch((err) => {
+            console.warn('[webdav] could not clear the database choice after removing a server:', err);
+          });
       });
   }
 
