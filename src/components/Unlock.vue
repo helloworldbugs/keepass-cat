@@ -229,17 +229,22 @@ export default defineComponent({
           this.silentRefresh(entries);
         } else {
           console.log('[unlock-mount] session empty, trying local...');
-          // Session empty — try local storage for instant display
+          // Session empty — try local storage for instant display. Only in
+          // "remember forever" mode: see rememberForeverEnabled().
           try {
-            perfLog('cache-read-start', 'local');
-            let localRaw = await this.secureCache.get('secureCache.entries', 'local');
-            perfLog('cache-read', 'local entries=' + ((localRaw && localRaw.length) || 0));
-            console.log('[unlock-mount] local result:', localRaw ? localRaw.length + ' entries' : 'empty');
-            if (localRaw !== undefined && localRaw.length > 0) {
-              console.log('[unlock-mount] local OK, showResults + silentRefresh');
-              this.showResults(localRaw, true);
-              perfLog('first-paint', 'source=local entries=' + localRaw.length);
-              this.silentRefresh(localRaw);
+            if (await this.rememberForeverEnabled()) {
+              perfLog('cache-read-start', 'local');
+              let localRaw = await this.secureCache.get('secureCache.entries', 'local');
+              perfLog('cache-read', 'local entries=' + ((localRaw && localRaw.length) || 0));
+              console.log('[unlock-mount] local result:', localRaw ? localRaw.length + ' entries' : 'empty');
+              if (localRaw !== undefined && localRaw.length > 0) {
+                console.log('[unlock-mount] local OK, showResults + silentRefresh');
+                this.showResults(localRaw, true);
+                perfLog('first-paint', 'source=local entries=' + localRaw.length);
+                this.silentRefresh(localRaw);
+              }
+            } else {
+              console.log('[unlock-mount] not forever mode, ignoring the local copy');
             }
           } catch (e) {
             console.error('[unlock-mount] local get failed:', e);
@@ -250,11 +255,13 @@ export default defineComponent({
       } catch (err) {
         console.error('[unlock-mount] session get crashed:', err);
         this.secureCache.clear('secureCache.entries');
-        // Session failed — try local before full unlock
+        // Session failed — try local before full unlock, under the same rule.
         try {
-          let localRaw = await this.secureCache.get('secureCache.entries', 'local');
-          if (localRaw !== undefined && localRaw.length > 0) {
-            this.showResults(localRaw, true);
+          if (await this.rememberForeverEnabled()) {
+            let localRaw = await this.secureCache.get('secureCache.entries', 'local');
+            if (localRaw !== undefined && localRaw.length > 0) {
+              this.showResults(localRaw, true);
+            }
           }
         } catch (_) {}
           if (!this.isUnlocked) this.autoUnlock();
@@ -304,6 +311,28 @@ export default defineComponent({
           requestAnimationFrame(() => {
             if (!this.isUnlocked && !this.initializing) input.focus();
           });
+        }
+      });
+    },
+    /*
+     * Whether a vault copy in local storage may be displayed without the master
+     * password. Only "remember forever" (-2) authorises one; anything else must go
+     * through autoUnlock().
+     *
+     * Read straight from storage rather than from this.rememberPeriod: that data
+     * property is populated by an async settings read which may not have settled
+     * when mounted continues, and this decision must never be made on a default.
+     * Older builds wrote the local copy unconditionally, so a leftover copy exists
+     * on every upgraded install and must not be trusted here.
+     */
+    rememberForeverEnabled() {
+      return new Promise((resolve) => {
+        try {
+          chrome.storage.local.get('rememberPeriod', (items) => {
+            resolve(!!items && items.rememberPeriod === -2);
+          });
+        } catch (e) {
+          resolve(false);
         }
       });
     },
