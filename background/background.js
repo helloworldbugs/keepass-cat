@@ -405,11 +405,11 @@ function Background(protectedMemory, localMemory, settings) {
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       var arrayBuffer = bytes.buffer;
       import('$services/webdavFileManager.js').then(({ WebdavFileManager }) => {
-        return new WebdavFileManager(settings).uploadCurrentDatabase(arrayBuffer);
+        return new WebdavFileManager(settings).uploadCurrentDatabase(arrayBuffer, message.ifMatch);
       }).then((result) => {
         sendResponse({ success: true, etag: result.etag });
       }).catch((err) => {
-        sendResponse({ error: err.message });
+        sendResponse({ error: err.message, status: err.status });
       });
       return true; // keep channel open for async response
     }

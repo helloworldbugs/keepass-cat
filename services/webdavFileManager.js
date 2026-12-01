@@ -380,7 +380,7 @@ function WebdavFileManager(settings) {
       });
   }
 
-  function uploadCurrentDatabase(arrayBuffer) {
+  function uploadCurrentDatabase(arrayBuffer, ifMatch) {
     return settings.getCurrentDatabaseChoice().then(function (info) {
       if (!info || info.providerKey !== 'webdav') {
         throw new Error('Current database is not WebDAV');
@@ -396,6 +396,7 @@ function WebdavFileManager(settings) {
         let filePath = info.passwordFile.path || '/' + info.passwordFile.title;
         // customRequest(): putFileContents() does not return the response's ETag.
         let headers = { 'Content-Type': 'application/octet-stream' };
+        if (ifMatch) headers['If-Match'] = ifMatch; // refused (412) once the file changed
         return client
           .customRequest(filePath, { method: 'PUT', headers: headers, data: arrayBuffer })
           .then((res) => ({ etag: res.headers.get('etag') }));
