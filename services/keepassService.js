@@ -236,6 +236,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
   var my = {};
   var _db = null; // raw kdbx db reference for save operations
   var _masterKey = null; // master key for save operations
+  var _dbEtag = null; // ETag of the file getChosenDatabaseFile() downloaded last
 
   /*
    * A group's stable identity is its UUID. kdbxweb stringifies a KdbxUuid via
@@ -399,8 +400,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
    */
   my.getChosenDatabaseFile = function () {
     var t0 = performance.now();
-    return passwordFileStoreRegistry.getChosenDatabaseFile(settings).then(
-      function (data) {
+    return downloadIfChanged(null).then(
+      function (res) {
+        var data = res.data;
+        _dbEtag = res.etag;
         console.log(
           '[perf] db-download ' + Math.round(performance.now() - t0) + 'ms ' + ((data && data.byteLength) || 0) + 'B'
         );
@@ -452,9 +455,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
           _masterKey = masterKey; // store for save operations
           var kdbxCreds = jsonCredentialsToKdbx(masterKey);
           var hashPromise = sha256Hex(buf); // digest copies the bytes up front
+          var etag = _dbEtag; // of the download buf came from
           return kdbxweb.Kdbx.load(buf, kdbxCreds).then((db) => {
             _db = db; // store for save operations
-            hashPromise.then((hash) => setLastDb({ hash: hash, etag: null }));
+            hashPromise.then((hash) => setLastDb({ hash: hash, etag: etag }));
             var entries = parseKdbxDb(db.groups);
             majorVersion = db.header.versionMajor;
             return processReferences(entries, majorVersion);
@@ -1113,7 +1117,12 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
       var fm = passwordFileStoreRegistry.listFileManagers().filter(function (f) {
         return f.key == choice.providerKey && f.getChosenDatabaseFileIfChanged;
       })[0];
-      if (!fm) return my.getChosenDatabaseFile().then((data) => ({ data: data, etag: null }));
+      if (!fm) {
+        // Not my.getChosenDatabaseFile(): that one calls this.
+        return passwordFileStoreRegistry
+          .getChosenDatabaseFile(settings)
+          .then((data) => ({ data: data, etag: null }));
+      }
       return fm.getChosenDatabaseFileIfChanged(choice.passwordFile, etag);
     });
   }
