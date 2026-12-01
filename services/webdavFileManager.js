@@ -227,8 +227,9 @@ function WebdavFileManager(settings) {
           data: res.status === 304 ? null : res.data,
           // Stored and sent back verbatim: If-None-Match only matches the exact tag
           // the server produced (weak comparison still applies, so a W/ prefix is
-          // harmless, but rewriting the tag is not).
-          etag: res.headers.etag || null,
+          // harmless, but rewriting the tag is not). ownCloud/Nextcloud: OC-ETag is the
+          // server's own tag; ETag gets -br/-gzip when Apache compresses, and never matches.
+          etag: res.headers['oc-etag'] || res.headers.etag || null,
         }));
     });
   }
