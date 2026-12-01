@@ -1039,7 +1039,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         }
         return localFileManager.writeDatabase(arrayBuffer, choice.passwordFile);
       }
-      return uploadViaBackground(arrayBuffer);
+      return uploadViaBackground(arrayBuffer).then(function (response) {
+        // The server now has our file: record it, or the next refresh reloads our own save.
+        return sha256Hex(arrayBuffer).then((hash) => setLastDb({ hash: hash, etag: response.etag }));
+      });
     });
   };
 

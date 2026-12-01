@@ -406,8 +406,8 @@ function Background(protectedMemory, localMemory, settings) {
       var arrayBuffer = bytes.buffer;
       import('$services/webdavFileManager.js').then(({ WebdavFileManager }) => {
         return new WebdavFileManager(settings).uploadCurrentDatabase(arrayBuffer);
-      }).then(() => {
-        sendResponse({ success: true });
+      }).then((result) => {
+        sendResponse({ success: true, etag: result.etag });
       }).catch((err) => {
         sendResponse({ error: err.message });
       });

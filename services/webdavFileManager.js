@@ -393,7 +393,11 @@ function WebdavFileManager(settings) {
           authType: AuthType.Auto,
         });
         let filePath = info.passwordFile.path || '/' + info.passwordFile.title;
-        return client.putFileContents(filePath, arrayBuffer, { overwrite: true });
+        // customRequest(): putFileContents() does not return the response's ETag.
+        let headers = { 'Content-Type': 'application/octet-stream' };
+        return client
+          .customRequest(filePath, { method: 'PUT', headers: headers, data: arrayBuffer })
+          .then((res) => ({ etag: res.headers.get('etag') }));
       });
     });
   }
