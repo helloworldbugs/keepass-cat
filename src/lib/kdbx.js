@@ -13,21 +13,84 @@ import * as kdbxweb from 'kdbxweb';
 import argon2 from 'argon2-browser/dist/argon2-bundled.min.js';
 import * as Base64 from 'base64-arraybuffer';
 
+/*
+ * Argon2 takes seconds and blocks the thread it runs on: on the popup's main thread it
+ * froze the popup while a database was opened or saved (e.g. opening or saving an
+ * entry). Run it in a worker; where none can be started, in place as before.
+ */
+let worker = null;
+let workerFailed = false;
+let lastCallId = 0;
+const calls = new Map();
+
+function hashInWorker(params) {
+  return new Promise((resolve, reject) => {
+    if (workerFailed || typeof Worker === 'undefined') throw new Error('no worker');
+    if (!worker) {
+      worker = new Worker(new URL('./argon2.worker.js', import.meta.url));
+      worker.onmessage = (e) => {
+        const call = calls.get(e.data.id);
+        calls.delete(e.data.id);
+        if (!call) return;
+        if (e.data.error) call.reject(new Error(e.data.error));
+        else call.resolve(e.data);
+      };
+      worker.onerror = () => {
+        workerFailed = true;
+        calls.forEach((call) => call.reject(new Error('argon2 worker failed')));
+        calls.clear();
+      };
+    }
+    const id = ++lastCallId;
+    calls.set(id, { resolve, reject });
+    worker.postMessage({ id, params });
+  });
+}
+
+/*
+ * Optional store of Argon2 results, set by keepassService (useArgon2Cache() there):
+ * opening a file version whose key was derived before then skips the derivation.
+ */
+let argon2Cache = null;
+export function setArgon2Cache(cache) {
+  argon2Cache = cache;
+}
+
 kdbxweb.CryptoEngine.setArgon2Impl(
   (password, salt, memory, iterations, length, parallelism, type, version) => {
     console.log('Using argon2 implementation', version);
-    return argon2
-      .hash({
-        pass: new Uint8Array(password),
-        salt: new Uint8Array(salt),
-        time: iterations,
-        mem: memory,
-        hashLen: length,
-        parallelism,
-        type,
-        version,
-      })
-      .then((v) => v.hash);
+    const params = {
+      pass: new Uint8Array(password),
+      salt: new Uint8Array(salt),
+      time: iterations,
+      mem: memory,
+      hashLen: length,
+      parallelism,
+      type,
+      version,
+    };
+    const cache = argon2Cache;
+    const id = [
+      Base64.encode(params.salt.buffer),
+      memory,
+      iterations,
+      length,
+      parallelism,
+      type,
+      version,
+    ].join(':');
+    const pass = params.pass.slice(); // kdbxweb zeroes its buffers once it has the result
+    return (cache ? cache.get(id, pass) : Promise.resolve(null))
+      .catch(() => null)
+      .then((cached) => {
+        if (cached) return cached;
+        return hashInWorker(params)
+          .catch(() => argon2.hash(params))
+          .then((v) => {
+            if (cache) cache.set(id, pass, v.hash.slice()).catch(() => {});
+            return v.hash;
+          });
+      });
   }
 );
 
