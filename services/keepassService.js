@@ -462,12 +462,25 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
           var kdbxCreds = jsonCredentialsToKdbx(masterKey);
           var hashPromise = sha256Hex(buf); // digest copies the bytes up front
           var etag = _dbEtag; // of the download buf came from
+          // Read before the db is handed to callers: kdbxweb's merge needs the editing
+          // state (tombstones) that the last successful push produced, or a later 412
+          // merge cannot tell which local deletions are ours and brings them back.
+          var lastDbPromise = getLastDb();
           return kdbxweb.Kdbx.load(buf, kdbxCreds).then((db) => {
             _db = db; // store for save operations
-            hashPromise.then((hash) => setLastDb({ hash: hash, etag: etag }));
-            var entries = parseKdbxDb(db.groups);
-            majorVersion = db.header.versionMajor;
-            return processReferences(entries, majorVersion);
+            return lastDbPromise.then((last) => {
+              if (last && last.editState) {
+                try {
+                  db.setLocalEditState(last.editState);
+                } catch (e) {
+                  console.warn('[keepassService] could not restore the editing state:', e);
+                }
+              }
+              hashPromise.then((hash) => setLastDb({ hash: hash, etag: etag, editState: last && last.editState }));
+              var entries = parseKdbxDb(db.groups);
+              majorVersion = db.header.versionMajor;
+              return processReferences(entries, majorVersion);
+            });
           });
         } else {
           // KDB - we don't support this anymore
@@ -726,8 +739,19 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         var tDecrypt = performance.now();
         return kdbxweb.Kdbx.load(buf, kdbxCreds).then((db) => {
           _db = db;
-          console.log('[keepassService] db re-loaded');
-          console.log('[perf] db-decrypt ' + Math.round(performance.now() - tDecrypt) + 'ms');
+          // Same reason as getChosenDatabaseFile: a re-loaded db needs the tombstones
+          // of the last push, or a later merge cannot tell our deletions from theirs.
+          return getLastDb().then((last) => {
+            if (last && last.editState) {
+              try {
+                db.setLocalEditState(last.editState);
+              } catch (e) {
+                console.warn('[keepassService] could not restore the editing state:', e);
+              }
+            }
+            console.log('[keepassService] db re-loaded');
+            console.log('[perf] db-decrypt ' + Math.round(performance.now() - tDecrypt) + 'ms');
+          });
         });
       });
     });
@@ -1059,9 +1083,22 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         return uploadViaBackground(bytes, sent).then(
           function (response) {
             _dbEtag = response.etag;
-            if (_db) _db.removeLocalEditState(); // kdbxweb: drop merge tombstones once pushed
+            // Read the tombstones *before* dropping them: kdbxweb wants the state that
+            // was current when the push succeeded, so the next 412 merge can tell local
+            // deletions from remote changes.
+            var editState = null;
+            if (_db) {
+              try {
+                editState = _db.getLocalEditState();
+              } catch (e) {
+                editState = null;
+              }
+              _db.removeLocalEditState(); // kdbxweb: drop merge tombstones once pushed
+            }
             // The server now has our file: record it, or the next refresh reloads our own save.
-            return sha256Hex(bytes).then((hash) => setLastDb({ hash: hash, etag: response.etag }));
+            return sha256Hex(bytes).then((hash) =>
+              setLastDb({ hash: hash, etag: response.etag, editState: editState })
+            );
           },
           function (err) {
             if (err.status !== 412 || !_db) throw err;
@@ -1180,7 +1217,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
           console.log(
             '[perf] refresh-hash ' + Math.round(performance.now() - tRefresh) + 'ms ' + (hash === last.hash ? 'same' : 'changed')
           );
-          var state = { hash: hash, etag: res.etag };
+          // Carry the editing state along: this rewrite replaces the record, and
+          // dropping it here would silently disable the tombstones the next merge
+          // needs (a later 412 would resurrect locally deleted entries).
+          var state = { hash: hash, etag: res.etag, editState: last.editState };
           if (hash !== null && hash === last.hash) {
             setLastDb(state); // same file; remember its ETag for next time
             return null;
