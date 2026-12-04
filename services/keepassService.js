@@ -8,7 +8,7 @@ import * as Case from 'case';
 import * as kdbxweb from 'kdbxweb';
 // Registers the Argon2 implementation on kdbxweb's CryptoEngine as a side effect.
 // It lives in its own module because the settings page creates databases too.
-import '@/lib/kdbx';
+import { setArgon2Cache } from '@/lib/kdbx';
 import { i18n } from '@/services/i18n';
 // storage.session is used for the ETag/hash cache. The polyfill is kept on purpose:
 // its promises are guaranteed across the Chrome versions we support (minimum 102) and
@@ -459,6 +459,11 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         if (h.kdbx) {
           // KDBX - use kdbxweb library
           _masterKey = masterKey; // store for save operations
+          if (!masterKey.argon2Key) {
+            var random = crypto.getRandomValues(new Uint8Array(32));
+            masterKey.argon2Key = protectedValueToJSON(kdbxweb.ProtectedValue.fromBinary(random));
+          }
+          useArgon2Cache(masterKey);
           var kdbxCreds = jsonCredentialsToKdbx(masterKey);
           var hashPromise = sha256Hex(buf); // digest copies the bytes up front
           var etag = _dbEtag; // of the download buf came from
@@ -713,6 +718,53 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
     return jsonRet;
   }
 
+  /*
+   * Argon2 takes seconds. Its result for a file version is kept in session storage,
+   * encrypted with a random key that lives in the master key (argon2Key), i.e. in the
+   * remembered master password: reopening that version (opening an entry in a new popup,
+   * the auto-unlock) skips Argon2. Once the password is forgotten the kept results can
+   * be neither decrypted nor used to test password guesses.
+   */
+  var ARGON2_CACHE = 'keepassService.argon2Cache';
+  function useArgon2Cache(masterKey) {
+    var k = masterKey && masterKey.argon2Key;
+    if (!k || !browser.storage.session) return setArgon2Cache(null);
+    var aesKey = crypto.subtle.importKey(
+      'raw',
+      new kdbxweb.ProtectedValue(k.value, k.salt).getBinary(),
+      'AES-GCM',
+      false,
+      ['encrypt', 'decrypt']
+    );
+    var stored = () =>
+      browser.storage.session.get(ARGON2_CACHE).then((items) => items[ARGON2_CACHE] || {});
+    setArgon2Cache({
+      get: (id, pass) =>
+        Promise.all([aesKey, stored()]).then(([key, all]) => {
+          if (!all[id]) return null;
+          var alg = { name: 'AES-GCM', iv: Base64.decode(all[id].iv), additionalData: pass };
+          return crypto.subtle
+            .decrypt(alg, key, Base64.decode(all[id].data))
+            .then((hash) => new Uint8Array(hash));
+        }),
+      set: (id, pass, hash) => {
+        var iv = crypto.getRandomValues(new Uint8Array(12));
+        return Promise.all([aesKey, stored()]).then(([key, all]) =>
+          crypto.subtle
+            .encrypt({ name: 'AES-GCM', iv: iv, additionalData: pass }, key, hash)
+            .then((data) => {
+              delete all[id]; // re-added last: only the 4 newest are kept
+              all[id] = { iv: Base64.encode(iv.buffer), data: Base64.encode(data) };
+              Object.keys(all)
+                .slice(0, -4)
+                .forEach((old) => delete all[old]);
+              return browser.storage.session.set({ [ARGON2_CACHE]: all });
+            })
+        );
+      },
+    });
+  }
+
   function jsonCredentialsToKdbx(jsonCreds) {
     var creds = new kdbxweb.Credentials(null, null);
     for (var key in jsonCreds)
@@ -734,6 +786,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
       });
     return keyPromise.then(function(mk) {
         if (!mk) throw new Error(i18n.t('Session expired. Please re-unlock the database.'));
+        useArgon2Cache(mk);
       return (preloadedBuf ? Promise.resolve(preloadedBuf) : my.getChosenDatabaseFile()).then(function (buf) {
         var kdbxCreds = jsonCredentialsToKdbx(mk);
         var tDecrypt = performance.now();
@@ -1142,6 +1195,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
   my.resetForDatabaseSwitch = function () {
     _db = null;
     _masterKey = null;
+    setArgon2Cache(null);
     // The recorded ETag/hash belong to the database that was open. With several
     // databases the next download must not be compared against the previous one.
     setLastDb({});
