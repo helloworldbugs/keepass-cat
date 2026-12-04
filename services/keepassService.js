@@ -459,6 +459,11 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         if (h.kdbx) {
           // KDBX - use kdbxweb library
           _masterKey = masterKey; // store for save operations
+          // argon2Key encrypts the Argon2 result cache. It rides on the master key
+          // object, which is the *same* object Unlock passes to cacheMasterPassword()
+          // - so it is persisted with the remembered password and a later popup reads
+          // it back, letting the cache survive that reload. Do not clone masterKey
+          // between here and that call, or the cache silently stops working.
           if (!masterKey.argon2Key) {
             var random = crypto.getRandomValues(new Uint8Array(32));
             masterKey.argon2Key = protectedValueToJSON(kdbxweb.ProtectedValue.fromBinary(random));

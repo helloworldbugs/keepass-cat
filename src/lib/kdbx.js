@@ -23,6 +23,10 @@ let workerFailed = false;
 let lastCallId = 0;
 const calls = new Map();
 
+// A derivation that never answers would leave the popup waiting forever; the worker
+// has to be abandoned rather than trusted to fail loudly.
+const WORKER_TIMEOUT_MS = 120000;
+
 function hashInWorker(params) {
   return new Promise((resolve, reject) => {
     if (workerFailed || typeof Worker === 'undefined') throw new Error('no worker');
@@ -42,7 +46,24 @@ function hashInWorker(params) {
       };
     }
     const id = ++lastCallId;
-    calls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (!calls.has(id)) return;
+      calls.delete(id);
+      // The worker is wedged (or died without an error event): stop using it and let
+      // the caller fall back to the main thread.
+      workerFailed = true;
+      reject(new Error('argon2 worker timed out'));
+    }, WORKER_TIMEOUT_MS);
+    calls.set(id, {
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     worker.postMessage({ id, params });
   });
 }
@@ -70,7 +91,12 @@ kdbxweb.CryptoEngine.setArgon2Impl(
       version,
     };
     const cache = argon2Cache;
-    const id = [
+    // The salt and the KDF parameters identify a *file version*, not a password: two
+    // different passwords over the same salt produce different hashes but would share
+    // one cache slot, so typing the wrong password would overwrite the entry for the
+    // right one and force another full derivation. A fingerprint of the password goes
+    // into the key so each password keeps its own slot.
+    const baseId = [
       Base64.encode(params.salt.buffer),
       memory,
       iterations,
@@ -80,10 +106,17 @@ kdbxweb.CryptoEngine.setArgon2Impl(
       version,
     ].join(':');
     const pass = params.pass.slice(); // kdbxweb zeroes its buffers once it has the result
-    return (cache ? cache.get(id, pass) : Promise.resolve(null))
-      .catch(() => null)
-      .then((cached) => {
-        if (cached) return cached;
+    const idPromise = cache
+      ? crypto.subtle
+          .digest('SHA-256', pass)
+          .then((fp) => baseId + ':' + Base64.encode(fp))
+          .catch(() => baseId)
+      : Promise.resolve(baseId);
+    return idPromise
+      .then((id) => (cache ? cache.get(id, pass).then((hit) => ({ id, hit })) : { id, hit: null }))
+      .catch(() => ({ id: baseId, hit: null }))
+      .then(({ id, hit }) => {
+        if (hit) return hit;
         return hashInWorker(params)
           .catch(() => argon2.hash(params))
           .then((v) => {
