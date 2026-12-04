@@ -227,8 +227,9 @@ function WebdavFileManager(settings) {
           data: res.status === 304 ? null : res.data,
           // Stored and sent back verbatim: If-None-Match only matches the exact tag
           // the server produced (weak comparison still applies, so a W/ prefix is
-          // harmless, but rewriting the tag is not).
-          etag: res.headers.etag || null,
+          // harmless, but rewriting the tag is not). ownCloud/Nextcloud: OC-ETag is the
+          // server's own tag; ETag gets -br/-gzip when Apache compresses, and never matches.
+          etag: res.headers['oc-etag'] || res.headers.etag || null,
         }));
     });
   }
@@ -379,7 +380,7 @@ function WebdavFileManager(settings) {
       });
   }
 
-  function uploadCurrentDatabase(arrayBuffer) {
+  function uploadCurrentDatabase(arrayBuffer, ifMatch) {
     return settings.getCurrentDatabaseChoice().then(function (info) {
       if (!info || info.providerKey !== 'webdav') {
         throw new Error('Current database is not WebDAV');
@@ -393,7 +394,12 @@ function WebdavFileManager(settings) {
           authType: AuthType.Auto,
         });
         let filePath = info.passwordFile.path || '/' + info.passwordFile.title;
-        return client.putFileContents(filePath, arrayBuffer, { overwrite: true });
+        // customRequest(): putFileContents() does not return the response's ETag.
+        let headers = { 'Content-Type': 'application/octet-stream' };
+        if (ifMatch) headers['If-Match'] = ifMatch; // refused (412) once the file changed
+        return client
+          .customRequest(filePath, { method: 'PUT', headers: headers, data: arrayBuffer })
+          .then((res) => ({ etag: res.headers.get('etag') }));
       });
     });
   }

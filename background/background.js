@@ -21,6 +21,11 @@ import { setIgnoreExpired } from '@/lib/matchLevel.js';
 import { Otp } from '@/lib/otp.js';
 import { credentialFrameUrls } from '@/lib/pageUrls.js';
 import { ExtAccess } from '$services/extAccess.js';
+import { KeepassService } from '$services/keepassService.js';
+import { KeepassHeader } from '$services/keepassHeader.js';
+import { KeepassReference } from '$services/keepassReference.js';
+import { PasswordFileStoreRegistry } from '$services/passwordFileStore.js';
+import { WebdavFileManager } from '$services/webdavFileManager.js';
 import { startExtBridge } from './extBridge.js';
 
 function Background(protectedMemory, localMemory, settings) {
@@ -405,11 +410,11 @@ function Background(protectedMemory, localMemory, settings) {
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       var arrayBuffer = bytes.buffer;
       import('$services/webdavFileManager.js').then(({ WebdavFileManager }) => {
-        return new WebdavFileManager(settings).uploadCurrentDatabase(arrayBuffer);
-      }).then(() => {
-        sendResponse({ success: true });
+        return new WebdavFileManager(settings).uploadCurrentDatabase(arrayBuffer, message.ifMatch);
+      }).then((result) => {
+        sendResponse({ success: true, etag: result.etag });
       }).catch((err) => {
-        sendResponse({ error: err.message });
+        sendResponse({ error: err.message, status: err.status });
       });
       return true; // keep channel open for async response
     }
@@ -676,6 +681,58 @@ function Background(protectedMemory, localMemory, settings) {
     });
   };
 
+  /*
+   * Between popup opens, the badge, the in-page icon and the shortcut use the cached
+   * entries. While they are cached, do on each tick what an opening popup does
+   * (refreshIfChanged: a conditional GET, a decrypt only when the file changed) with the
+   * remembered master password, so a save made on another device reaches them too.
+   */
+  function syncInBackground() {
+    chrome.storage.session.get(['secureCache.entries', 'keepassService.lastDb'], function (items) {
+      var last = items['keepassService.lastDb'] || {};
+      // Only with a known ETag: a server without one would be downloaded on every tick.
+      if (items['secureCache.entries'] === undefined || !last.etag) return;
+      // Settings reads the remembered master password with SecureCacheMemory.get().
+      var syncSettings = new Settings({
+        get: function (key, storageType) {
+          var memory = storageType === 'local' ? localMemory : protectedMemory;
+          return memory.getData(key).then(memory.deserialize);
+        },
+      });
+      settings
+        .getCurrentDatabaseChoice()
+        .then(function (choice) {
+          if (!choice || choice.providerKey !== 'webdav') return null; // local file: popup only
+          var service = new KeepassService(
+            new KeepassHeader(),
+            syncSettings,
+            new PasswordFileStoreRegistry(new WebdavFileManager(syncSettings)),
+            new KeepassReference()
+          );
+          return service.refreshIfChanged();
+        })
+        .then(function (fresh) {
+          if (!fresh) return;
+          // Stored where and as the popup stores them.
+          var serialized = protectedMemory.serialize(fresh);
+          return Promise.all([
+            protectedMemory.setData('secureCache.entries', serialized),
+            settings.getSetDefaultRememberPeriod().then(function (period) {
+              if (period === -2) return localMemory.setData('secureCache.entries', serialized);
+            }),
+          ])
+            .then(() => syncSettings.getCurrentDatabaseUsage())
+            .then(function (usage) {
+              // The password expired meanwhile (forgetStuff runs on the same tick): the
+              // entries must go with it, so drop what was just stored.
+              if (!usage.passwordKey) return protectedMemory.clearData('secureCache.entries');
+              updateBadgeForTab();
+            });
+        })
+        .catch(function () {}); // offline, password no longer remembered: next tick
+    });
+  }
+
   function lockBadgeOnTab(tabId) {
     setBadgeText({ text: '', tabId: tabId });
     applyLockedIcon(tabId);
@@ -703,6 +760,7 @@ function Background(protectedMemory, localMemory, settings) {
     if (alarm.name == 'forgetStuff' || alarm.name == 'clearClipboard') {
         forgetStuff();
         updateBadgeForTab();
+        if (alarm.name == 'forgetStuff') syncInBackground();
         return;
     }
   });

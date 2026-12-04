@@ -216,6 +216,12 @@ function sha256Hex(buf) {
     .catch(() => null);
 }
 
+// If-Match is compared strongly with the server's own tag: drop the W/ prefix and the
+// -gzip/-br suffix that Apache's compression adds to the ETag of a download.
+function ifMatchTag(etag) {
+  return etag && etag.replace(/^W\//, '').replace(/-(gzip|br)"$/, '"');
+}
+
 function getLastDb() {
   // storage.session is in-memory and cleared with the browser session, which is
   // exactly the lifetime we want. Available in Chrome MV3 and Firefox 115+; without
@@ -236,6 +242,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
   var my = {};
   var _db = null; // raw kdbx db reference for save operations
   var _masterKey = null; // master key for save operations
+  var _dbEtag = null; // ETag of the file getChosenDatabaseFile() downloaded last
 
   /*
    * A group's stable identity is its UUID. kdbxweb stringifies a KdbxUuid via
@@ -399,8 +406,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
    */
   my.getChosenDatabaseFile = function () {
     var t0 = performance.now();
-    return passwordFileStoreRegistry.getChosenDatabaseFile(settings).then(
-      function (data) {
+    return downloadIfChanged(null).then(
+      function (res) {
+        var data = res.data;
+        _dbEtag = res.etag;
         console.log(
           '[perf] db-download ' + Math.round(performance.now() - t0) + 'ms ' + ((data && data.byteLength) || 0) + 'B'
         );
@@ -452,9 +461,10 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
           _masterKey = masterKey; // store for save operations
           var kdbxCreds = jsonCredentialsToKdbx(masterKey);
           var hashPromise = sha256Hex(buf); // digest copies the bytes up front
+          var etag = _dbEtag; // of the download buf came from
           return kdbxweb.Kdbx.load(buf, kdbxCreds).then((db) => {
             _db = db; // store for save operations
-            hashPromise.then((hash) => setLastDb({ hash: hash, etag: null }));
+            hashPromise.then((hash) => setLastDb({ hash: hash, etag: etag }));
             var entries = parseKdbxDb(db.groups);
             majorVersion = db.header.versionMajor;
             return processReferences(entries, majorVersion);
@@ -1000,7 +1010,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
   };
 
   /* WebDAV still uploads through the background service worker. */
-  function uploadViaBackground(arrayBuffer) {
+  function uploadViaBackground(arrayBuffer, ifMatch) {
     console.log('[keepassService] uploadDatabase size:', arrayBuffer && arrayBuffer.byteLength);
     var bytes = new Uint8Array(arrayBuffer);
     var binary = '';
@@ -1011,10 +1021,12 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         {
           m: 'uploadDatabase',
           data: base64,
+          ifMatch: ifMatch,
         },
         (response) => {
           if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
-          else if (response && response.error) reject(new Error(response.error));
+          else if (response && response.error)
+            reject(Object.assign(new Error(response.error), { status: response.status }));
           else resolve(response);
         }
       );
@@ -1039,7 +1051,35 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
         }
         return localFileManager.writeDatabase(arrayBuffer, choice.passwordFile);
       }
-      return uploadViaBackground(arrayBuffer);
+      // If-Match: upload only if the server still has the version _db came from. When another
+      // device saved in between (412), merge its version into _db and try again; give up when
+      // the server's file did not change since the last try, as then it would never match.
+      var upload = function (bytes) {
+        var sent = ifMatchTag(_dbEtag);
+        return uploadViaBackground(bytes, sent).then(
+          function (response) {
+            _dbEtag = response.etag;
+            if (_db) _db.removeLocalEditState(); // kdbxweb: drop merge tombstones once pushed
+            // The server now has our file: record it, or the next refresh reloads our own save.
+            return sha256Hex(bytes).then((hash) => setLastDb({ hash: hash, etag: response.etag }));
+          },
+          function (err) {
+            if (err.status !== 412 || !_db) throw err;
+            return downloadIfChanged(null)
+              .then(function (remote) {
+                if (!remote.etag || ifMatchTag(remote.etag) === sent) throw err; // unchanged: stop
+                _dbEtag = remote.etag;
+                return kdbxweb.Kdbx.load(remote.data, jsonCredentialsToKdbx(_masterKey));
+              })
+              .then(function (remoteDb) {
+                _db.merge(remoteDb);
+                return _db.save();
+              })
+              .then(upload);
+          }
+        );
+      };
+      return upload(arrayBuffer);
     });
   };
 
@@ -1110,7 +1150,12 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
       var fm = passwordFileStoreRegistry.listFileManagers().filter(function (f) {
         return f.key == choice.providerKey && f.getChosenDatabaseFileIfChanged;
       })[0];
-      if (!fm) return my.getChosenDatabaseFile().then((data) => ({ data: data, etag: null }));
+      if (!fm) {
+        // Not my.getChosenDatabaseFile(): that one calls this.
+        return passwordFileStoreRegistry
+          .getChosenDatabaseFile(settings)
+          .then((data) => ({ data: data, etag: null }));
+      }
       return fm.getChosenDatabaseFileIfChanged(choice.passwordFile, etag);
     });
   }
@@ -1141,6 +1186,7 @@ function KeepassService(keepassHeader, settings, passwordFileStoreRegistry, keep
             return null;
           }
           _db = null;
+          _dbEtag = res.etag;
           return my.ensureDbLoaded(res.data).then(function () {
             setLastDb(state);
             return processReferences(parseKdbxDb(_db.groups), _db.header.versionMajor);
