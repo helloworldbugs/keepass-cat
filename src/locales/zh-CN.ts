@@ -430,6 +430,7 @@ const zhCN: Record<string, string> = {
   // Login capture (save / update password prompt)
   'Save password?': '保存密码？',
   'Update password?': '更新密码？',
+  'Update': '更新',
   'Not now': '暂不',
   'Save password prompt': '保存密码提示',
   'Offer to save a password after a login': '登录后提示保存密码',

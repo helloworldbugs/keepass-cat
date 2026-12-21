@@ -688,6 +688,10 @@ function Background(protectedMemory, localMemory, settings) {
   var BADGE_FLASH_MS = 10000;
   var BADGE_FLASH_FRAME_MS = 500;
   var BADGE_FLASH_COLOR = '#2e9e4f';
+  // Chrome draws badge text in a fixed small font; the plain "+" reads as a
+  // thin, slightly off-centre dash. The heavy Greek cross is the same idea in a
+  // glyph that is both thicker and centred in its advance box.
+  var BADGE_FLASH_GLYPH = '✚';
   var badgeFlash = null; // { tabId, timer }
 
   function readLoginPending(callback) {
@@ -747,7 +751,7 @@ function Background(protectedMemory, localMemory, settings) {
       }
       on = !on;
       if (on) {
-        setBadgeText({ text: '+', tabId: tabId });
+        setBadgeText({ text: BADGE_FLASH_GLYPH, tabId: tabId });
         setBadgeBackgroundColor({ color: BADGE_FLASH_COLOR, tabId: tabId });
       } else if (count > 0) {
         setBadgeText({ text: String(count), tabId: tabId });

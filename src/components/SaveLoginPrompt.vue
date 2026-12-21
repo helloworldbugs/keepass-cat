@@ -151,34 +151,32 @@ export default {
 <template>
   <div v-if="pending" class="save-login-prompt">
     <div class="prompt-head">
-      <strong>{{ isUpdate ? $t('Update password?') : $t('Save password?') }}</strong>
-      <button class="prompt-close" :title="$t('Not now')" @click="dismiss">
+      <i class="fa fa-key prompt-icon" aria-hidden="true" />
+      <div class="prompt-heading">
+        <span class="prompt-title">
+          {{ isUpdate ? $t('Update password?') : $t('Save password?') }}
+        </span>
+        <span class="prompt-sub">
+          <template v-if="isUpdate">{{ pending.entryTitle || hostname }}
+            <template v-if="pending.username"> · {{ pending.username }}</template>
+          </template>
+          <template v-else>{{ hostname }}<template v-if="pending.username"> · {{ pending.username }}</template></template>
+        </span>
+      </div>
+      <button class="prompt-close" :title="$t('Not now')" :aria-label="$t('Not now')" @click="dismiss">
         <i class="fa fa-times" />
       </button>
     </div>
-    <div class="prompt-site">{{ hostname }}</div>
-    <div v-if="isUpdate && pending.entryTitle" class="prompt-entry">{{ pending.entryTitle }}</div>
-    <div class="prompt-row">
-      <span>{{ $t('Username') }}</span>
-      <span class="prompt-value">{{ pending.username }}</span>
-    </div>
-    <div class="prompt-row">
-      <span>{{ $t('Password') }}</span>
-      <span class="prompt-value">••••••••</span>
-    </div>
-    <div v-if="!isUpdate" class="prompt-row">
-      <span>{{ $t('Group') }}</span>
-      <select v-model="groupUuid">
+    <div class="prompt-actions">
+      <select v-if="!isUpdate" v-model="groupUuid" class="prompt-group" :title="$t('Group')">
         <option v-for="g in groups" :key="g.uuid" :value="g.uuid">
           {{ g.path || g.name }}
         </option>
       </select>
-    </div>
-    <div class="prompt-actions">
-      <button class="btn" :disabled="saving" @click="save">
-        {{ saving ? $t('Saving...') : $t('Save') }}
+      <button class="prompt-btn primary" :disabled="saving" @click="save">
+        {{ saving ? $t('Saving...') : (isUpdate ? $t('Update') : $t('Save')) }}
       </button>
-      <button class="btn btn-flat" :disabled="saving" @click="dismiss">
+      <button class="prompt-btn" :disabled="saving" @click="dismiss">
         {{ $t('Not now') }}
       </button>
     </div>
@@ -189,58 +187,116 @@ export default {
 <style lang="scss" scoped>
 @import '../styles/settings.scss';
 
+/*
+ * Same vocabulary as the rest of the popup: a full-width band on the list's
+ * background, a green accent on the left (the theme's "success" border), the
+ * 16px title / 12px subtitle pair the entry rows use, and flat text actions in
+ * the blue link colour instead of Materialize's boxed buttons.
+ */
 .save-login-prompt {
-  margin: 8px $wall-padding 0;
-  padding: 8px 10px;
-  border: 1px solid $light-gray;
-  border-left: 3px solid #2e9e4f;
-  border-radius: 3px;
-  background: var(--keepass-cat-highlight-bg);
-  font-size: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px $wall-padding 10px;
+  border-bottom: 2px solid $light-gray;
+  border-left: 4px solid $green;
+  background: $light-background-color;
+  font-size: 13px;
+  line-height: 1.4;
+  color: $text-color;
 }
+
 .prompt-head {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.prompt-close {
-  border: none;
-  background: none;
-  cursor: pointer;
-  color: var(--keepass-cat-text-subtle);
-  padding: 0 2px;
-}
-.prompt-site {
-  font-size: 13px;
-  font-weight: 600;
-  margin-top: 2px;
-  overflow-wrap: anywhere;
-}
-.prompt-entry {
-  color: var(--keepass-cat-text-subtle);
-  margin-top: 2px;
-}
-.prompt-row {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-top: 4px;
-  select {
-    max-width: 60%;
+}
+
+.prompt-icon {
+  flex: 0 0 auto;
+  font-size: 14px;
+  color: $green;
+}
+
+.prompt-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.prompt-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.prompt-sub {
+  font-size: 12px;
+  color: var(--keepass-cat-text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.5em), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 1.5em), transparent);
+}
+
+.prompt-close {
+  flex: 0 0 auto;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--keepass-cat-icon-muted);
+  &:hover {
+    color: $text-color;
   }
 }
-.prompt-value {
-  overflow-wrap: anywhere;
-  text-align: right;
-}
+
 .prompt-actions {
   display: flex;
-  gap: 6px;
-  margin-top: 8px;
-}
-.prompt-message {
+  align-items: center;
+  gap: 4px;
   margin-top: 6px;
+}
+
+.prompt-group {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  color: $text-color;
+  background: $background-color;
+  border: 1px solid $light-gray;
+  border-radius: 2px;
+}
+
+.prompt-btn {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--keepass-cat-text-subtle);
+  cursor: pointer;
+  &:hover {
+    background: var(--keepass-cat-bg-hover);
+  }
+  &.primary {
+    color: $blue;
+    font-weight: 600;
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.prompt-message {
+  margin-top: 4px;
+  font-size: 12px;
   color: var(--keepass-cat-delete-hover);
 }
 </style>
