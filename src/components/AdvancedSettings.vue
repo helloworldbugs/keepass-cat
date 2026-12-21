@@ -13,6 +13,7 @@ export default {
       inlineIconEnabled: true,
       autoFillOnLoad: false,
       ignoreExpired: true,
+      saveLoginPrompt: true,
       recycleBinEnabled: true,
       fillTotpEnabled: true,
       copyTotpOnAutofill: true,
@@ -62,6 +63,9 @@ export default {
     saveIgnoreExpired() {
       this.settings.getSetIgnoreExpired(this.ignoreExpired);
     },
+    saveSaveLoginPrompt() {
+      this.settings.getSetSaveLoginPrompt(this.saveLoginPrompt);
+    },
     saveRecycleBinEnabled() {
       this.settings.getSetRecycleBinEnabled(this.recycleBinEnabled);
     },
@@ -86,6 +90,9 @@ export default {
       })
       this.settings.getSetIgnoreExpired().then(val => {
         this.ignoreExpired = val
+      })
+      this.settings.getSetSaveLoginPrompt().then(val => {
+        this.saveLoginPrompt = val
       })
       this.settings.getSetRecycleBinEnabled().then(val => {
         this.recycleBinEnabled = val
@@ -213,6 +220,26 @@ export default {
       </div>
       <p class="totp-note">
         {{ $t('Expired entries are never matched to a page and are never autofilled. They stay in the database, struck through and marked as expired, and remain editable.') }}
+      </p>
+    </div>
+
+    <div class="box-bar roomy">
+      <h4>{{ $t('Save password prompt') }}</h4>
+    </div>
+    <div class="box-bar roomy lighter">
+      <div class="switch">
+        <label>
+          <input
+            v-model="saveLoginPrompt"
+            type="checkbox"
+            @change="saveSaveLoginPrompt"
+          >
+          <span class="lever" />
+          {{ $t('Offer to save a password after a login') }}
+        </label>
+      </div>
+      <p class="totp-note">
+        {{ $t('When a login form is submitted with a password the vault does not have (or has a different one), the extension icon flashes and the popup offers to save or update the entry. Nothing is saved without your confirmation.') }}
       </p>
     </div>
 

@@ -364,6 +364,11 @@ function Settings(secureCache) {
     return keyGetSetter('fillTotpEnabled', enabled, true, 'boolean');
   };
 
+  // Offer to save or update an entry after a login form is submitted.
+  exports.getSetSaveLoginPrompt = function (enabled) {
+    return keyGetSetter('saveLoginPrompt', enabled, true, 'boolean');
+  };
+
   exports.getSetCopyTotpOnAutofill = function (enabled) {
     return keyGetSetter('copyTotpOnAutofill', enabled, true, 'boolean');
   };

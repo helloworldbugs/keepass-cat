@@ -341,3 +341,52 @@ var filler = (function () {
 // The inline icon lives in this same bundle (see icon.js). initInlineIcon() is a
 // no-op on the re-injections performed by the autofill path.
 initInlineIcon();
+
+/*
+ * Login capture: after a form is submitted, tell the background which username
+ * and password were used, so it can offer to save or update the entry. Only an
+ * actual submission counts - a page that merely has a password field is not a
+ * login.
+ *
+ * Registration and password-change forms are skipped (a second password field in
+ * the same form, or autocomplete="new-password"): those do not describe a login
+ * we could store as-is.
+ */
+(function () {
+  if (window.__keepassCatLoginCapture) return;
+  window.__keepassCatLoginCapture = true;
+
+  function looksLikeNewPassword(pw) {
+    var ac = (pw.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac.indexOf('new-password') >= 0) return true;
+    var scope = pw.form || document;
+    var passwords = scope.querySelectorAll('input[type="password"]');
+    var filled = 0;
+    for (var i = 0; i < passwords.length; i++) {
+      if (passwords[i].value) filled += 1;
+    }
+    return filled > 1;
+  }
+
+  function capture() {
+    try {
+      var fields = collectFields(document, window);
+      var pair = fields.priorityPair;
+      if (!pair && fields.userPasswordPairs.length) pair = fields.userPasswordPairs[0];
+      if (!pair || !pair.p || !pair.p.value) return;
+      if (looksLikeNewPassword(pair.p)) return;
+      var sent = chrome.runtime.sendMessage({
+        m: 'loginSubmitted',
+        origin: location.origin,
+        url: location.href,
+        username: pair.u && pair.u.value ? pair.u.value : '',
+        password: pair.p.value,
+      });
+      if (sent && typeof sent.catch === 'function') sent.catch(function () {});
+    } catch (e) {
+      /* capture is a nicety; it must never break the page */
+    }
+  }
+
+  document.addEventListener('submit', capture, true);
+})();

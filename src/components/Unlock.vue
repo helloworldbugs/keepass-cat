@@ -4,6 +4,7 @@ import { setBadgeText, setBadgeBackgroundColor } from '@/lib/browser.js';
 
 import EntryList from '@/components/EntryList.vue';
 import BrowseEntries from '@/components/BrowseEntries.vue';
+import SaveLoginPrompt from '@/components/SaveLoginPrompt.vue';
 import Spinner from 'vue-simple-spinner';
 import Messenger from '@/components/Messenger.vue';
 import { defineComponent } from 'vue';
@@ -27,6 +28,7 @@ export default defineComponent({
   components: {
     EntryList,
     BrowseEntries,
+    SaveLoginPrompt,
     Spinner,
     Messenger,
   },
@@ -883,6 +885,14 @@ export default defineComponent({
       <i class="fa fa-refresh" :class="{ 'fa-spin': syncing }" aria-hidden="true" />
     </button>
     <div v-if="syncToast" class="sync-toast">{{ syncToast }}</div>
+
+    <!-- A login was submitted and the vault has no (or a different) password for it -->
+    <SaveLoginPrompt
+      v-if="!busy && isUnlocked"
+      :keepass-service="keepassService"
+      :unlocked-state="unlockedState"
+      :secure-cache="secureCache"
+    />
 
     <!-- Entry List -->
     <EntryList

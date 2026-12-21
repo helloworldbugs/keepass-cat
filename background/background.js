@@ -233,6 +233,39 @@ function Background(protectedMemory, localMemory, settings) {
       showSystemNotification(message.text, message.expire);
     }
 
+    /* ------------------------------------------------------- login capture */
+    if (message.m == 'loginSubmitted') {
+      var loginTabId = sender && sender.tab && sender.tab.id;
+      if (typeof loginTabId === 'number' && message.password) {
+        settings.getSetSaveLoginPrompt().then(function (enabled) {
+          if (!enabled) return;
+          setLoginPending(loginTabId, {
+            url: message.url || '',
+            origin: message.origin || '',
+            username: message.username || '',
+            password: message.password,
+            createdAt: Date.now(),
+          });
+          // Give the page a moment: a login that navigates is judged on the URL it
+          // lands on, and a failed one is less likely to be offered after the delay.
+          setTimeout(function () {
+            judgeLogin(loginTabId);
+          }, LOGIN_JUDGE_DELAY_MS);
+        }).catch(function () {});
+      }
+      return;
+    }
+
+    if (message.m == 'clearLoginPending') {
+      if (typeof message.tabId === 'number') {
+        dropLoginPending(message.tabId);
+        // The user answered: a flash that is still running belongs to that answer.
+        if (badgeFlash && badgeFlash.tabId === message.tabId) stopBadgeFlash();
+        updateBadgeForTab();
+      }
+      return;
+    }
+
     /*
      * The group list for the External Access page. It is asked of the background
      * rather than read through the popup's secure cache: that cache is only
@@ -637,6 +670,170 @@ function Background(protectedMemory, localMemory, settings) {
     setIcon({ tabId: tabId, path: action.default_icon || 'assets/38x38.png' });
   }
 
+  /* ------------------------------------------------------------ login capture */
+
+  /*
+   * After a login form is submitted the background is told which username and
+   * password were used. It waits a beat (so a login that navigates is judged on
+   * the page it lands on), compares against the vault, and if there is something
+   * to offer - save a new entry, or update one whose password differs - it stores
+   * that offer per tab and flashes the badge. Opening the popup shows the card.
+   *
+   * The offer only lives in session storage (memory), and only until 5 minutes
+   * pass: it carries the plaintext password, so it must not outlive the moment.
+   */
+  var LOGIN_PENDING_KEY = 'loginPending';
+  var LOGIN_PENDING_TTL_MS = 5 * 60 * 1000;
+  var LOGIN_JUDGE_DELAY_MS = 800;
+  var BADGE_FLASH_MS = 10000;
+  var BADGE_FLASH_FRAME_MS = 500;
+  var BADGE_FLASH_COLOR = '#2e9e4f';
+  var badgeFlash = null; // { tabId, timer }
+
+  function readLoginPending(callback) {
+    chrome.storage.session.get(LOGIN_PENDING_KEY, function (items) {
+      callback((items && items[LOGIN_PENDING_KEY]) || {});
+    });
+  }
+
+  function writeLoginPending(map) {
+    chrome.storage.session.set({ [LOGIN_PENDING_KEY]: map });
+  }
+
+  function setLoginPending(tabId, entry) {
+    readLoginPending(function (map) {
+      map[tabId] = entry;
+      writeLoginPending(map);
+    });
+  }
+
+  function dropLoginPending(tabId) {
+    readLoginPending(function (map) {
+      if (!map[tabId]) return;
+      delete map[tabId];
+      writeLoginPending(map);
+    });
+  }
+
+  function stopBadgeFlash() {
+    if (!badgeFlash) return;
+    clearInterval(badgeFlash.timer);
+    badgeFlash = null;
+  }
+
+  /*
+   * Flash the badge for ten seconds: green "+" alternating with the tab's own
+   * number (or with an empty badge when there was no number to begin with), then
+   * put the original back. updateBadgeForTab() steps aside while this runs.
+   */
+  function flashBadge(tabId, count) {
+    stopBadgeFlash();
+    var started = Date.now();
+    var on = false;
+    var state = { tabId: tabId, timer: 0 };
+    badgeFlash = state;
+    function tick() {
+      if (badgeFlash !== state) return;
+      if (Date.now() - started >= BADGE_FLASH_MS) {
+        stopBadgeFlash();
+        if (count > 0) {
+          setBadgeText({ text: String(count), tabId: tabId });
+          setBadgeBackgroundColor({ color: '#4688F1', tabId: tabId });
+        } else {
+          setBadgeText({ text: '', tabId: tabId });
+        }
+        updateBadgeForTab();
+        return;
+      }
+      on = !on;
+      if (on) {
+        setBadgeText({ text: '+', tabId: tabId });
+        setBadgeBackgroundColor({ color: BADGE_FLASH_COLOR, tabId: tabId });
+      } else if (count > 0) {
+        setBadgeText({ text: String(count), tabId: tabId });
+        setBadgeBackgroundColor({ color: '#4688F1', tabId: tabId });
+      } else {
+        setBadgeText({ text: '', tabId: tabId });
+      }
+    }
+    tick();
+    state.timer = setInterval(tick, BADGE_FLASH_FRAME_MS);
+  }
+
+  /*
+   * Decide whether the login just submitted needs an offer. Rules, in order:
+   *   - vault locked -> nothing to compare against, no offer
+   *   - no entry matches this URL          -> "save password?"
+   *   - a matching entry has the same password -> nothing to do
+   *   - otherwise                            -> "update password?" for the best match
+   * A matching entry is first narrowed to the same username, so several accounts
+   * on one site do not collide.
+   */
+  function judgeLogin(tabId) {
+    readLoginPending(function (map) {
+      var draft = map[tabId];
+      if (!draft) return;
+      if (Date.now() - draft.createdAt > LOGIN_PENDING_TTL_MS) {
+        dropLoginPending(tabId);
+        return;
+      }
+      chrome.tabs.get(tabId, function (tab) {
+        if (chrome.runtime.lastError || !tab || !tab.url) return;
+        if (!/^https?:/i.test(tab.url)) return;
+        unlockedEntries()
+          .then(function (entries) {
+            if (!entries) {
+              // Locked: nothing to compare against, and nothing to offer. Drop the
+              // draft rather than leave it lying around in storage.
+              dropLoginPending(tabId);
+              return;
+            }
+            var matched = entries.filter(function (e) {
+              return matchLevel(tab.url, e) > 0;
+            });
+            var sameUser = matched.filter(function (e) {
+              return decryptProtectedField(e, 'userName') === draft.username;
+            });
+            var pool = sameUser.length ? sameUser : matched;
+            var target = null;
+            var best = 0;
+            pool.forEach(function (e) {
+              var level = matchLevel(tab.url, e);
+              if (level > best) {
+                best = level;
+                target = e;
+              }
+            });
+            // Already in the vault with this password: nothing to offer. The draft
+            // must go too, or the popup would show it as a save offer (it has no
+            // kind yet).
+            if (target && decryptProtectedField(target, 'password') === draft.password) {
+              dropLoginPending(tabId);
+              return;
+            }
+            setLoginPending(tabId, {
+              url: tab.url,
+              origin: draft.origin || '',
+              username: draft.username,
+              password: draft.password,
+              createdAt: draft.createdAt,
+              count: matched.length,
+              kind: target ? 'update' : 'save',
+              entryId: target ? target.id : null,
+              entryTitle: target ? target.title : '',
+            });
+            flashBadge(tabId, matched.length);
+          })
+          .catch(function () {});
+      });
+    });
+  }
+
+  chrome.tabs.onRemoved.addListener(function (tabId) {
+    dropLoginPending(tabId);
+    if (badgeFlash && badgeFlash.tabId === tabId) stopBadgeFlash();
+  });
+
   // The badge answers one question at a glance: can this tab be filled, and with
   // how many entries. A locked vault is a red cross on the icon - it is the state
   // the user has to act on, so it must not look like "no matches" (an empty badge).
@@ -644,6 +841,9 @@ function Background(protectedMemory, localMemory, settings) {
     chrome.tabs.query({active: true, currentWindow: true}, function(tabs) {
       if (!tabs || tabs.length === 0) return;
       var tab = tabs[0];
+      // A flashing badge belongs to the flash until it is done; writing the
+      // normal count here would cut it short.
+      if (badgeFlash && badgeFlash.tabId === tab.id) return;
       if (!tab || !tab.url || !tab.url.startsWith('http')) {
         if (tab) {
           applyNormalIcon(tab.id);

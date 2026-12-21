@@ -427,6 +427,13 @@ const zhCN: Record<string, string> = {
   '{0}s': '{0} 秒',
   'Remove inactive records': '清除已失效记录',
   'Delete record': '删除记录',
+  // Login capture (save / update password prompt)
+  'Save password?': '保存密码？',
+  'Update password?': '更新密码？',
+  'Not now': '暂不',
+  'Save password prompt': '保存密码提示',
+  'Offer to save a password after a login': '登录后提示保存密码',
+  'When a login form is submitted with a password the vault does not have (or has a different one), the extension icon flashes and the popup offers to save or update the entry. Nothing is saved without your confirmation.': '提交登录表单时，如果密码库里没有这个密码（或密码不一致），扩展图标会闪烁，弹窗里会提示保存或更新条目。未经你确认不会保存任何内容。',
 };
 
 export default zhCN;
