@@ -475,6 +475,32 @@ export default defineComponent({
     // Every URL whose login form this tab can show: the top document plus any
     // frames. A page may embed its login form from another origin
     // (email.163.com -> dl.reg.163.com), and entries are saved for that origin.
+    /*
+     * After the save-password card wrote an entry (or changed one), the entry list
+     * has to pick up the new data. Its cache is a plain object read once when the
+     * list mounts, so re-rank it (matchRank drives which entries are shown) and
+     * bump listVersion to remount - the same thing showResults and silentRefresh do.
+     */
+    onLoginSaved(freshEntries) {
+      if (Array.isArray(freshEntries)) {
+        try {
+          this.keepassService.rankEntries(freshEntries, this.siteUrls());
+          let priorityEntries = freshEntries.filter((e) => e.matchRank === 100);
+          if (!priorityEntries.length) priorityEntries = freshEntries.filter((e) => e.matchRank === 75);
+          if (!priorityEntries.length) priorityEntries = freshEntries.filter((e) => e.matchRank === 50);
+          if (!priorityEntries.length) priorityEntries = freshEntries.filter((e) => e.matchRank === 25);
+          priorityEntries.sort((a, b) => b.matchRank - a.matchRank);
+          this.unlockedState.cacheSet('allEntries', freshEntries);
+          this.unlockedState.cacheSet('priorityEntries', priorityEntries);
+          // The list's "No matches found for this site." warning belongs to the
+          // state before the save; now there is a match, so drop it.
+          if (priorityEntries.length) this.unlockedMessages.warn = '';
+        } catch (e) {
+          /* if ranking fails, the list still remounts with the re-parsed cache */
+        }
+      }
+      this.listVersion += 1;
+    },
     siteUrls() {
       const top = this.unlockedState.fullUrl || this.unlockedState.url;
       const urls = top ? [top] : [];
@@ -892,6 +918,7 @@ export default defineComponent({
       :keepass-service="keepassService"
       :unlocked-state="unlockedState"
       :secure-cache="secureCache"
+      @saved="onLoginSaved"
     />
 
     <!-- Entry List -->

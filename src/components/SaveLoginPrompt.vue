@@ -126,19 +126,22 @@ export default {
           chrome.storage.local.set({ lastLoginSaveGroup: this.groupUuid });
         }
         await this.keepassService.uploadDatabase(buffer);
+        let freshEntries = null;
         try {
-          const fresh = await this.keepassService.reparseLocal();
-          this.unlockedState.cacheSet('allEntries', fresh);
+          freshEntries = await this.keepassService.reparseLocal();
+          this.unlockedState.cacheSet('allEntries', freshEntries);
           if (this.secureCache) {
-            this.secureCache.save('secureCache.entries', fresh);
-            this.secureCache.save('secureCache.entries', fresh, 'local');
+            this.secureCache.save('secureCache.entries', freshEntries);
+            this.secureCache.save('secureCache.entries', freshEntries, 'local');
           }
         } catch (e) {
           /* cache refresh is best effort; the file itself is saved */
         }
         this.clearPending();
         this.pending = null;
-        this.$emit('saved');
+        // The list reads the cache once when it mounts (it is not reactive), so
+        // the parent has to re-rank and bump its listVersion to show the new entry.
+        this.$emit('saved', freshEntries);
       } catch (err) {
         this.message = this.$t('Error: ') + err.message;
       }
