@@ -242,23 +242,27 @@ export default {
     let entryId = qIdx >= 0 ? rawEntryId.substring(0, qIdx) : rawEntryId;
     let queryStr = qIdx >= 0 ? rawEntryId.substring(qIdx + 1) : '';
     this.fromBrowse = queryStr.indexOf('from=browse') >= 0;
-    // Parse title and url from query params
-    var queryTitle = '', queryUrl = '';
+    // Parse the new-entry prefill from query params (title/url are used by the
+    // "new entry" button, userName/password/group by the save-password card).
+    var queryTitle = '', queryUrl = '', queryUserName = '', queryPassword = '', queryGroup = '';
     try {
       queryStr.split('&').forEach(function(p) {
         var parts = p.split('=');
         if (parts[0] === 'title') queryTitle = decodeURIComponent(parts.slice(1).join('='));
         if (parts[0] === 'url') queryUrl = decodeURIComponent(parts.slice(1).join('='));
+        if (parts[0] === 'userName') queryUserName = decodeURIComponent(parts.slice(1).join('='));
+        if (parts[0] === 'password') queryPassword = decodeURIComponent(parts.slice(1).join('='));
+        if (parts[0] === 'group') queryGroup = decodeURIComponent(parts.slice(1).join('='));
       });
     } catch(e) {}
     if (entryId === 'new') {
       this.isNew = true;
       this.editFields = {
         title: queryTitle || '',
-        userName: '',
+        userName: queryUserName,
         url: queryUrl || '',
         notes: '',
-        password: '',
+        password: queryPassword,
         otp: ''
       };
     } else {
@@ -340,6 +344,11 @@ export default {
     this.groups = groupList;
     if (this.isNew || !this.entry) {
       this.selectedGroupUuid = this.groupOptionValue(this.groups[0]);
+      // The save-password card may have pre-picked the group it would have used.
+      if (this.isNew && queryGroup) {
+        var wantedGroup = this.groups.filter(function(g) { return g.uuid === queryGroup; })[0];
+        if (wantedGroup) this.selectedGroupUuid = this.groupOptionValue(wantedGroup);
+      }
     } else {
       // Older cached entries have no groupUuid; resolve by name/path. When it
       // cannot be resolved, keep it empty so save skips the move entirely.

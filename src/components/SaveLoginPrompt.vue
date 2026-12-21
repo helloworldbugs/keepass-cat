@@ -100,6 +100,32 @@ export default {
       this.clearPending();
       this.pending = null;
     },
+    /*
+     * Hand the captured login to the normal entry editor instead of saving it
+     * here: a save offer opens "new" prefilled with the site, username, password
+     * and the group the card would have used; an update offer opens that entry.
+     * The offer is cleared first so it does not come back after the editor closes.
+     */
+    edit() {
+      if (this.saving || !this.pending) return;
+      const p = this.pending;
+      let path;
+      if (this.isUpdate) {
+        path = '/entry-edit/' + encodeURIComponent(p.entryId);
+      } else {
+        const params = [
+          'title=' + encodeURIComponent(this.hostname || p.username || 'Login'),
+          'url=' + encodeURIComponent(p.url || ''),
+          'userName=' + encodeURIComponent(p.username || ''),
+          'password=' + encodeURIComponent(p.password || ''),
+        ];
+        if (this.groupUuid) params.push('group=' + encodeURIComponent(this.groupUuid));
+        path = '/entry-edit/new?' + params.join('&');
+      }
+      this.clearPending();
+      this.pending = null;
+      this.$router.route(path);
+    },
     async save() {
       if (this.saving || !this.pending) return;
       this.saving = true;
@@ -181,6 +207,9 @@ export default {
       </button>
       <button class="prompt-btn" :disabled="saving" @click="dismiss">
         {{ $t('Not now') }}
+      </button>
+      <button class="prompt-btn" :disabled="saving" @click="edit">
+        {{ $t('Edit') }}
       </button>
     </div>
     <div v-if="message" class="prompt-message">{{ message }}</div>
