@@ -664,6 +664,60 @@ function Background(protectedMemory, localMemory, settings) {
       .catch(function () {});
   }
 
+  /*
+   * The "new password to save" badge for the flash: the logo with a green rounded
+   * square and a thick white plus in the corner. Chrome's own badge text is drawn
+   * in a fixed small font where "+" comes out as a thin, slightly off-centre
+   * dash - neither a bolder glyph nor a larger one is available. Drawing it
+   * ourselves uses the same corner as the lock icon and controls stroke weight.
+   */
+  var plusIconCache = {};
+
+  function plusIconData(size) {
+    if (plusIconCache[size]) return Promise.resolve(plusIconCache[size]);
+    return loadBaseIcon().then(function (bitmap) {
+      var canvas = makeCanvas(size, size);
+      var ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(bitmap, 0, 0, size, size);
+
+      var inset = Math.round(size * 0.06);
+      var box = Math.round(size * 0.62);
+      var x = size - box - inset;
+      var y = size - box - inset;
+      var radius = Math.round(box * 0.24);
+      ctx.fillStyle = BADGE_FLASH_COLOR;
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + box, y, x + box, y + box, radius);
+      ctx.arcTo(x + box, y + box, x, y + box, radius);
+      ctx.arcTo(x, y + box, x, y, radius);
+      ctx.arcTo(x, y, x + box, y, radius);
+      ctx.closePath();
+      ctx.fill();
+
+      var cx = x + box / 2;
+      var cy = y + box / 2;
+      var arm = box * 0.3;
+      var thick = Math.max(2, Math.round(box * 0.2));
+      ctx.fillStyle = 'rgba(255,255,255,0.96)';
+      ctx.fillRect(cx - arm, cy - thick / 2, arm * 2, thick);
+      ctx.fillRect(cx - thick / 2, cy - arm, thick, arm * 2);
+
+      var data = ctx.getImageData(0, 0, size, size);
+      plusIconCache[size] = data;
+      return data;
+    });
+  }
+
+  function applyPlusIcon(tabId) {
+    Promise.all([plusIconData(16), plusIconData(32)])
+      .then(function (images) {
+        setIcon({ tabId: tabId, imageData: { 16: images[0], 32: images[1] } });
+      })
+      .catch(function () {});
+  }
+
   function applyNormalIcon(tabId) {
     var manifest = chrome.runtime.getManifest();
     var action = manifest.action || manifest.browser_action || {};
@@ -688,10 +742,6 @@ function Background(protectedMemory, localMemory, settings) {
   var BADGE_FLASH_MS = 10000;
   var BADGE_FLASH_FRAME_MS = 500;
   var BADGE_FLASH_COLOR = '#2e9e4f';
-  // Chrome draws badge text in a fixed small font; the plain "+" reads as a
-  // thin, slightly off-centre dash. The heavy Greek cross is the same idea in a
-  // glyph that is both thicker and centred in its advance box.
-  var BADGE_FLASH_GLYPH = '✚';
   var badgeFlash = null; // { tabId, timer }
 
   function readLoginPending(callback) {
@@ -740,6 +790,7 @@ function Background(protectedMemory, localMemory, settings) {
       if (badgeFlash !== state) return;
       if (Date.now() - started >= BADGE_FLASH_MS) {
         stopBadgeFlash();
+        applyNormalIcon(tabId);
         if (count > 0) {
           setBadgeText({ text: String(count), tabId: tabId });
           setBadgeBackgroundColor({ color: '#4688F1', tabId: tabId });
@@ -751,12 +802,16 @@ function Background(protectedMemory, localMemory, settings) {
       }
       on = !on;
       if (on) {
-        setBadgeText({ text: BADGE_FLASH_GLYPH, tabId: tabId });
-        setBadgeBackgroundColor({ color: BADGE_FLASH_COLOR, tabId: tabId });
+        // The plus is part of the icon (see plusIconData), so no badge text: the
+        // two frames are "plus icon" and "normal icon + count badge".
+        applyPlusIcon(tabId);
+        setBadgeText({ text: '', tabId: tabId });
       } else if (count > 0) {
+        applyNormalIcon(tabId);
         setBadgeText({ text: String(count), tabId: tabId });
         setBadgeBackgroundColor({ color: '#4688F1', tabId: tabId });
       } else {
+        applyNormalIcon(tabId);
         setBadgeText({ text: '', tabId: tabId });
       }
     }
