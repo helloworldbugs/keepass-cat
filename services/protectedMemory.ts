@@ -26,7 +26,25 @@ function ProtectedMemory(storageType: 'session' | 'local' = 'session') {
     iv: new Uint8Array([151, 130, 214, 18, 4, 148, 135, 72, 253, 242, 1, 203, 18, 45, 45, 180]),
   };
 
-  async function getCryptoKey() {
+  // One in-flight key lookup/creation at a time. Without this, two concurrent
+  // callers that both find no __key__ each generate a key and each store it — the
+  // later storage.set wins, and whatever was encrypted with the losing key can
+  // never be decrypted again. Firefox hit it when "remember forever" was chosen:
+  // cacheMasterPassword() and showResults() both write `local` memory at the same
+  // moment, and the remembered master password became undecryptable ->
+  // "Session expired. Please re-unlock the database." on the next edit/save.
+  var cryptoKeyPromise = null;
+
+  function getCryptoKey() {
+    if (!cryptoKeyPromise) {
+      cryptoKeyPromise = loadOrCreateCryptoKey().finally(function () {
+        cryptoKeyPromise = null;
+      });
+    }
+    return cryptoKeyPromise;
+  }
+
+  async function loadOrCreateCryptoKey() {
     const key = (await storage.get('__key__'))['__key__'];
     if (key === undefined) {
       const newKey = await globalThis.crypto.subtle.generateKey(
