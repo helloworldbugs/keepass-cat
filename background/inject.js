@@ -356,6 +356,8 @@ initInlineIcon();
   if (window.__keepassCatLoginCapture) return;
   window.__keepassCatLoginCapture = true;
 
+  var lastSent = { key: '', at: 0 };
+
   function looksLikeNewPassword(pw) {
     var ac = (pw.getAttribute('autocomplete') || '').toLowerCase();
     if (ac.indexOf('new-password') >= 0) return true;
@@ -368,19 +370,65 @@ initInlineIcon();
     return filled > 1;
   }
 
+  // The password step of a two-step login often has no visible username field:
+  // Google keeps it in a hidden <input type=email name=identifier>. Read a
+  // candidate from such a field when the visible pairing found no username.
+  function usernameFromPage() {
+    var inputs = document.getElementsByTagName('INPUT');
+    for (var i = 0; i < inputs.length; i++) {
+      var f = inputs[i];
+      if (!f.value || f.type === 'password' || f.type === 'checkbox' || f.type === 'radio' || f.type === 'submit' || f.type === 'button') continue;
+      var hints = (f.name || '') + ' ' + (f.id || '') + ' ' + (f.getAttribute('autocomplete') || '');
+      if (f.type === 'email' || /user|login|email|identifier|account|uname/i.test(hints)) return f.value;
+    }
+    return '';
+  }
+
+  // "Sign in"/"Next"-style button. Google's password step has no <form>: its
+  // Next button is a type=button with a JS click handler, and Enter does the
+  // same thing. Those gestures are the only signal such a page gives us.
+  function isSubmitLikeButton(btn) {
+    if (btn.type === 'submit') return true;
+    var label = ((btn.innerText || btn.value || '') + ' ' + (btn.getAttribute('aria-label') || '')).toLowerCase();
+    if (!label) return false;
+    if (/show|显示/.test(label)) return false;
+    return /sign\s*in|signin|log\s*in|login|log\s*on|next|continue|submit|verify|confirm|登录|登陆|登入|下一步|继续|提交|确认|验证/.test(label);
+  }
+
   function capture() {
     try {
       var fields = collectFields(document, window);
       var pair = fields.priorityPair;
       if (!pair && fields.userPasswordPairs.length) pair = fields.userPasswordPairs[0];
-      if (!pair || !pair.p || !pair.p.value) return;
-      if (looksLikeNewPassword(pair.p)) return;
+      var pw = pair && pair.p;
+      var username = pair && pair.u && pair.u.value ? pair.u.value : '';
+      if (!pw) {
+        // Password-only step (e.g. Google after the identifier page): the visible
+        // password sits alone, reported in lonelyPasswords. Accept it only when
+        // exactly one such field is filled.
+        var lonely = fields.lonelyPasswords || [];
+        var filled = [];
+        for (var i = 0; i < lonely.length; i++) {
+          if (lonely[i].value) filled.push(lonely[i]);
+        }
+        if (filled.length === 1) pw = filled[0];
+      }
+      if (!pw || !pw.value) return;
+      if (looksLikeNewPassword(pw)) return;
+      if (!username) username = usernameFromPage();
+      // A click on a submit button also fires the submit event for a normal form;
+      // the click listener runs first. Send the same thing only once.
+      var key = username + '\n' + pw.value;
+      var now = Date.now();
+      if (key === lastSent.key && now - lastSent.at < 1000) return;
+      lastSent.key = key;
+      lastSent.at = now;
       var sent = chrome.runtime.sendMessage({
         m: 'loginSubmitted',
         origin: location.origin,
         url: location.href,
-        username: pair.u && pair.u.value ? pair.u.value : '',
-        password: pair.p.value,
+        username: username,
+        password: pw.value,
       });
       if (sent && typeof sent.catch === 'function') sent.catch(function () {});
     } catch (e) {
@@ -389,4 +437,34 @@ initInlineIcon();
   }
 
   document.addEventListener('submit', capture, true);
+
+  // Form-less sign-in pages: capture when a submit-like button is clicked or
+  // Enter is pressed inside a filled password field. Both paths are no-ops
+  // unless a filled password field is on screen, so ordinary clicks do not
+  // produce an offer.
+  document.addEventListener(
+    'click',
+    function (e) {
+      try {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        var btn = t.closest('button, input[type="submit"], input[type="button"], [role="button"]');
+        if (!btn || !isSubmitLikeButton(btn)) return;
+        capture();
+      } catch (ex) {}
+    },
+    true
+  );
+
+  document.addEventListener(
+    'keydown',
+    function (e) {
+      try {
+        if (e.key !== 'Enter') return;
+        var t = e.target;
+        if (t && t.tagName === 'INPUT' && t.type === 'password' && t.value) capture();
+      } catch (ex) {}
+    },
+    true
+  );
 })();
