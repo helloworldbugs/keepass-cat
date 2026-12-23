@@ -75,6 +75,9 @@ function Background(protectedMemory, localMemory, settings) {
         case 'clear':
           var cleared = (msg.storageType === 'local' ? localMemory : protectedMemory).clearData(msg.key);
           if (msg.key === 'secureCache.entries' && msg.storageType !== 'local') {
+            // The popup's lock button clears the entry cache this way. Offers and
+            // their plaintext passwords belong to the unlocked session only.
+            clearAllLoginPending();
             Promise.resolve(cleared).then(updateBadgeForTab).catch(function () {});
           }
           break;
@@ -769,6 +772,37 @@ function Background(protectedMemory, localMemory, settings) {
     });
   }
 
+  /*
+   * The offer carries a plaintext password and only lives for LOGIN_PENDING_TTL_MS.
+   * Its expiry used to be checked only when something read the offer (a new login
+   * or opening the popup), so an offer nobody looked at stayed in session storage
+   * until the browser closed. The periodic forgetStuff alarm sweeps expired
+   * offers; a timer set at judge time is a first chance to do the same while the
+   * worker happens to still be alive.
+   */
+  function expireLoginPending() {
+    readLoginPending(function (map) {
+      var now = Date.now();
+      var changed = false;
+      Object.keys(map).forEach(function (key) {
+        var p = map[key];
+        if (!p || now - (p.createdAt || 0) > LOGIN_PENDING_TTL_MS) {
+          delete map[key];
+          changed = true;
+        }
+      });
+      if (changed) writeLoginPending(map);
+    });
+  }
+
+  // The vault is locked (or another database is opened): an offer made against
+  // the old session must not come back after unlocking, and its plaintext
+  // password must not stay in storage. Drop every offer and stop a flash.
+  function clearAllLoginPending() {
+    stopBadgeFlash();
+    chrome.storage.session.remove(LOGIN_PENDING_KEY);
+  }
+
   function stopBadgeFlash() {
     if (!badgeFlash) return;
     clearInterval(badgeFlash.timer);
@@ -822,11 +856,11 @@ function Background(protectedMemory, localMemory, settings) {
   /*
    * Decide whether the login just submitted needs an offer. Rules, in order:
    *   - vault locked -> nothing to compare against, no offer
-   *   - no entry matches this URL          -> "save password?"
-   *   - a matching entry has the same password -> nothing to do
-   *   - otherwise                            -> "update password?" for the best match
-   * A matching entry is first narrowed to the same username, so several accounts
-   * on one site do not collide.
+   *   - no entry for this username matches -> "save password?" (a URL match under
+   *     another username is another account, not something to overwrite)
+   *   - an entry of the same username has this password -> nothing to do
+   *   - otherwise -> "update password?" for the best-ranked of that username's entries
+   * Matching considers the tab URL and the submitting frame's URL alike.
    */
   function judgeLogin(tabId) {
     readLoginPending(function (map) {
@@ -839,6 +873,14 @@ function Background(protectedMemory, localMemory, settings) {
       chrome.tabs.get(tabId, function (tab) {
         if (chrome.runtime.lastError || !tab || !tab.url) return;
         if (!/^https?:/i.test(tab.url)) return;
+        // The content script runs in every frame and sends the URL of the frame
+        // that submitted the form. A login form can live in a cross-origin iframe
+        // (163 mail and friends), so that frame's URL has to take part in matching
+        // alongside the tab's own - same idea as the popup's frameUrls list.
+        var pageUrls = [tab.url];
+        if (draft.url && /^https?:/i.test(draft.url) && pageUrls.indexOf(draft.url) < 0) {
+          pageUrls.push(draft.url);
+        }
         unlockedEntries()
           .then(function (entries) {
             if (!entries) {
@@ -847,17 +889,28 @@ function Background(protectedMemory, localMemory, settings) {
               dropLoginPending(tabId);
               return;
             }
+            var levelOf = function (entry) {
+              var bestLevel = 0;
+              pageUrls.forEach(function (u) {
+                var level = matchLevel(u, entry);
+                if (level > bestLevel) bestLevel = level;
+              });
+              return bestLevel;
+            };
             var matched = entries.filter(function (e) {
-              return matchLevel(tab.url, e) > 0;
+              return levelOf(e) > 0;
             });
+            // Only an entry for this same username can be updated: a URL match under
+            // a different username is another account (or an entry saved without a
+            // username), and overwriting its password would be wrong. That login is
+            // offered as a new entry instead.
             var sameUser = matched.filter(function (e) {
               return decryptProtectedField(e, 'userName') === draft.username;
             });
-            var pool = sameUser.length ? sameUser : matched;
             var target = null;
             var best = 0;
-            pool.forEach(function (e) {
-              var level = matchLevel(tab.url, e);
+            sameUser.forEach(function (e) {
+              var level = levelOf(e);
               if (level > best) {
                 best = level;
                 target = e;
@@ -882,6 +935,7 @@ function Background(protectedMemory, localMemory, settings) {
               entryTitle: target ? target.title : '',
             });
             flashBadge(tabId, matched.length);
+            setTimeout(expireLoginPending, LOGIN_PENDING_TTL_MS + 1000);
           })
           .catch(function () {});
       });
@@ -977,6 +1031,8 @@ function Background(protectedMemory, localMemory, settings) {
     if (forgetInFlight) return;
     forgetInFlight = true;
     console.log('Alarm Handler -- Check if we should clear Cache --', new Date());
+    // Drop offers whose 5 minutes are up even if nobody opened the popup to notice.
+    expireLoginPending();
     chrome.storage.local.get('rememberPeriod', function(items) {
       if (items.rememberPeriod === -2) {
         console.log('[forgetStuff] Forever mode, restoring cache from local');
@@ -991,6 +1047,7 @@ function Background(protectedMemory, localMemory, settings) {
       } else {
         // The vault is locked now: stamp the cross instead of leaving the last
         // match count (or a blank badge) behind on every tab.
+        clearAllLoginPending();
         protectedMemory
           .clearData('secureCache.entries')
           .then(function () {
