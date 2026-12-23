@@ -739,7 +739,7 @@ function Background(protectedMemory, localMemory, settings) {
   var LOGIN_PENDING_KEY = 'loginPending';
   var LOGIN_PENDING_TTL_MS = 5 * 60 * 1000;
   var LOGIN_JUDGE_DELAY_MS = 800;
-  var BADGE_FLASH_MS = 10000;
+  var BADGE_FLASH_MS = 15000;
   var BADGE_FLASH_FRAME_MS = 500;
   var BADGE_FLASH_COLOR = '#2e9e4f';
   var badgeFlash = null; // { tabId, timer }
@@ -776,7 +776,7 @@ function Background(protectedMemory, localMemory, settings) {
   }
 
   /*
-   * Flash the badge for ten seconds: green "+" alternating with the tab's own
+   * Flash the badge for fifteen seconds: green "+" alternating with the tab's own
    * number (or with an empty badge when there was no number to begin with), then
    * put the original back. updateBadgeForTab() steps aside while this runs.
    */
