@@ -17,6 +17,16 @@ import { defineComponent } from 'vue';
  * milliseconds since this bundle started, which makes a slow open readable from a
  * pasted console dump. About ten lines per popup open — cheap enough to keep.
  */
+/*
+ * True once this popup document has shown results for an unlocked vault (a real
+ * unlock, or an accepted cached display). Module scope: a route change back from
+ * the entry editor keeps it, while a popup opened anew starts false. Used to tell
+ * a cached list this document can edit (its keepassService has the database
+ * loaded) from cached entries a fresh popup cannot use - there the database
+ * object is gone and reloading it needs the remembered master password.
+ */
+let unlockedInThisDocument = false;
+
 const OPEN_T0 = typeof performance !== 'undefined' ? performance.now() : 0;
 function perfLog(step, extra) {
   if (typeof console === 'undefined' || typeof performance === 'undefined') return;
@@ -224,7 +234,18 @@ export default defineComponent({
         let entries = await this.secureCache.get('secureCache.entries');
         perfLog('cache-read', 'session entries=' + ((entries && entries.length) || 0));
         console.log('[unlock-mount] session result:', entries ? entries.length + ' entries' : 'empty');
-        if (entries !== undefined && entries.length > 0) {
+        let usableCache = entries !== undefined && entries.length > 0;
+        if (usableCache && !unlockedInThisDocument) {
+          // A fresh popup (not a route re-mount in this document): the cached list
+          // alone cannot be edited - the keepassService database object is gone and
+          // reloading it needs the remembered master password. With rememberPeriod
+          // 0 (or an expired remembered password) showing the cache led to
+          // "Session expired. Please re-unlock the database." on the first save;
+          // show the unlock form instead.
+          const usage = await this.settings.getCurrentDatabaseUsage();
+          if (!usage || usage.passwordKey === undefined) usableCache = false;
+        }
+        if (usableCache) {
           console.log('[unlock-mount] session OK, showResults + silentRefresh');
           this.showResults(entries, true);
           perfLog('first-paint', 'source=session entries=' + entries.length);
@@ -513,6 +534,7 @@ export default defineComponent({
       // Results are on screen: the initial veil (which keeps the unlock form from
       // flashing for users whose password is remembered) can go.
       this.initializing = false;
+      unlockedInThisDocument = true;
       // A successful read means the file grant is actually in place, whatever
       // queryPermission() claimed; drop any stale "grant needed" prompt.
       // The cache below is a plain object, not reactive: bump the key so the list
