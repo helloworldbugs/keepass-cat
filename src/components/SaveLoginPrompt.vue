@@ -38,6 +38,13 @@ export default {
     isUpdate() {
       return this.pending.kind === 'update';
     },
+    // Same default as the list's "+" button: that one takes the current tab's
+    // title (unlockedState.getTabDetails), so an entry added from this card must
+    // not end up with the hostname instead. Fall back only when there is no title.
+    defaultTitle() {
+      const p = this.pending || {};
+      return (this.unlockedState && this.unlockedState.title) || this.hostname || p.username || 'Login';
+    },
   },
   mounted() {
     this.loadTabThenPending();
@@ -114,7 +121,7 @@ export default {
         path = '/entry-edit/' + encodeURIComponent(p.entryId);
       } else {
         const params = [
-          'title=' + encodeURIComponent(this.hostname || p.username || 'Login'),
+          'title=' + encodeURIComponent(this.defaultTitle),
           'url=' + encodeURIComponent(p.url || ''),
           'userName=' + encodeURIComponent(p.username || ''),
           'password=' + encodeURIComponent(p.password || ''),
@@ -143,7 +150,7 @@ export default {
           );
         } else {
           const fields = {
-            title: this.hostname || this.pending.username || 'Login',
+            title: this.defaultTitle,
             userName: this.pending.username,
             password: this.pending.password,
             url: this.pending.url,
