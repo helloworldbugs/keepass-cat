@@ -455,6 +455,12 @@ const zhCN: Record<string, string> = {
     'one-time pairing code': '一次性配对码',
     'Paste the guide to the AI; it configures its own MCP server. The pairing code in it works once and does not expire.': '把指引粘贴给 AI，它就会配置好自己的 MCP 服务器。指引里的配对码只能使用一次，不会过期。',
     'Delete this client?': '删除这个客户端？',
+    'Assign credentials': '分配凭据',
+    'Assigned credentials': '已分配凭据',
+    'Delete this credential?': '删除凭据？',
+    'Credentials assigned': '凭据已分配',
+    'After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.': '分配后在下方「已分配凭据」里点「复制指引」，粘贴给 AI；配对码只能使用一次，不会过期。',
+    'Copy failed - select the text and copy it by hand.': '复制失败——请手动复制文本。',
 };
 
 export default zhCN;

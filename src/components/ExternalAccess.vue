@@ -27,8 +27,6 @@ export default {
       newScopes: { groups: true, entries: true, otp: false, secrets: false },
       newGroupMode: 'all',
       newGroupIds: [],
-      guideText: '',
-      copiedHint: false,
       nameError: '',
       toast: '',
       toastTimer: null,
@@ -175,22 +173,13 @@ export default {
       }
       this.nameError = '';
       try {
-        const result = await this.extAccess.createClient(name, {
+        await this.extAccess.createClient(name, {
           scopes: this.newScopes,
           groupMode: this.newGroupMode,
           groupIds: this.newGroupIds,
         });
-        this.guideText = this.buildGuide(result.client);
-        this.copiedHint = false;
-        try {
-          await navigator.clipboard.writeText(this.guideText);
-          this.copiedHint = true;
-          setTimeout(() => (this.copiedHint = false), 2000);
-          this.showToast(this.$t('Guide copied. Paste it to the AI to finish pairing.'));
-        } catch (e) {
-          // Clipboard unavailable: the text stays on screen for manual copying.
-          this.showToast(this.$t('Copy failed - select the text below and copy it by hand.'));
-        }
+        this.newName = '';
+        this.showToast(this.$t('Credentials assigned'));
       } catch (e) {
         this.nameError = (e && e.message) || String(e);
       }
@@ -201,8 +190,7 @@ export default {
         await navigator.clipboard.writeText(text);
         this.showToast(this.$t('Guide copied. Paste it to the AI to finish pairing.'));
       } catch (e) {
-        this.guideText = text;
-        this.showToast(this.$t('Copy failed - select the text below and copy it by hand.'));
+        this.showToast(this.$t('Copy failed - select the text and copy it by hand.'));
       }
     },
     showToast(text) {
@@ -274,7 +262,7 @@ export default {
       this.busyId = '';
     },
     async removeClient(client) {
-      if (!window.confirm(this.$t('Delete this client?'))) return;
+      if (!window.confirm(this.$t('Delete this credential?'))) return;
       this.busyId = client.id;
       await this.extAccess.removeClient(client.id);
       this.busyId = '';
@@ -338,6 +326,9 @@ export default {
             :placeholder="$t('Client name, e.g. Claude Code')"
             @input="nameError = ''"
           >
+          <button class="btn" :disabled="!newName.trim()" @click="generateGuide">
+            {{ $t('Assign credentials') }}
+          </button>
         </div>
         <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
 
@@ -390,19 +381,13 @@ export default {
           </label>
         </div>
 
-        <div class="pair-row">
-          <button class="btn" :disabled="!newName.trim()" @click="generateGuide">
-            {{ copiedHint ? $t('Copied!') : $t('Generate guide and copy') }}
-          </button>
-        </div>
         <p class="totp-note">
-          {{ $t('Paste the guide to the AI; it configures its own MCP server. The pairing code in it works once and does not expire.') }}
+          {{ $t('After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.') }}
         </p>
-        <pre v-if="guideText" class="guide-text">{{ guideText }}</pre>
       </div>
 
       <div class="box-bar roomy" v-if="clients.length">
-        <h4>{{ $t('Assigned clients') }}</h4>
+        <h4>{{ $t('Assigned credentials') }}</h4>
       </div>
       <div class="box-bar roomy lighter" v-if="clients.length">
         <div v-for="client in clients" :key="client.id" class="client-row" :class="{ inactive: !!client.revokedAt }">
@@ -660,6 +645,11 @@ export default {
     transform: translateX(-50%);
     z-index: 50;
     border-radius: 4px;
+    // .bar-hint's translucent black + the page's dark text colour is unreadable
+    // on the options page's light background: use an opaque, high-contrast toast.
+    background-color: #2f2f2f;
+    color: #fff;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
   }
   .audit-actions {
     display: flex;
