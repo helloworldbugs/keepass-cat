@@ -20,6 +20,7 @@
 import {
   collectFields,
   collectInputs,
+  collectShadowRoots,
   hasVisibleFillablePasswordField,
   invalidateInputCache,
   qualifiesForUsernameOnly,
@@ -57,6 +58,7 @@ export function initInlineIcon() {
   let openList = null;
 
   let scanTimer = 0;
+  let observer = null;
   let frame = 0;
 
   /* ------------------------------------------------------------- messaging */
@@ -489,10 +491,31 @@ export function initInlineIcon() {
     return false;
   }
 
+  // Open shadow roots are invisible to the document MutationObserver: once a
+  // root is discovered by the collectInputs walk, observe it with the same
+  // observer so a form rendering inside it triggers the usual scan too.
+  const observedRoots = new WeakSet();
+  function observeShadowRoots() {
+    if (typeof MutationObserver !== 'function') return;
+    const roots = collectShadowRoots(document);
+    for (let i = 0; i < roots.length; i++) {
+      const root = roots[i];
+      if (observedRoots.has(root)) continue;
+      observedRoots.add(root);
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style', 'hidden'],
+      });
+    }
+  }
+
   function scan() {
     scanTimer = 0;
     if (!document.documentElement) return;
     const fields = anchorFields();
+    observeShadowRoots();
     if (!fields.length) {
       // Nothing to act on. If this is a modal that just closed, the next opening
       // counts as a new form and may fill again.
@@ -522,14 +545,18 @@ export function initInlineIcon() {
 
   document.addEventListener('focusin', function (event) {
     // A focus inside an open shadow root is retargeted to its host for document
-    // listeners: only composedPath()[0] is the real input. The document
-    // MutationObserver cannot see shadow trees change either, so a shadow focus
-    // drops the cached input list and schedules a scan (the login form may have
-    // rendered there since the last scan).
+    // listeners: only composedPath()[0] is the real input. Shadow roots we have
+    // walked are observed (observeShadowRoots); only an input that is not in the
+    // cached list means the list may be stale (a new form rendered before its
+    // root was observed) and warrants a fresh scan.
     const path = event.composedPath ? event.composedPath() : [];
     const target = path.length ? path[0] : event.target;
     if (!(target instanceof HTMLInputElement)) return;
-    if (target.getRootNode && target.getRootNode() !== document) {
+    if (
+      target.getRootNode &&
+      target.getRootNode() !== document &&
+      collectInputs(document).indexOf(target) < 0
+    ) {
       invalidateInputCache(document);
       scheduleScan();
     }
@@ -578,15 +605,16 @@ export function initInlineIcon() {
   }, true);
 
   if (typeof MutationObserver === 'function') {
-    const observer = new MutationObserver(function (records) {
-      // The DOM changed: the cached input list (which includes open shadow
-      // roots) is stale now.
-      invalidateInputCache(document);
-      // Ignore our own hosts: they are appended to <html> and would otherwise
-      // schedule a scan for every icon we add or remove.
+    observer = new MutationObserver(function (records) {
+      // Ignore our own nodes: the host is appended to <html>, and placeIcon()
+      // writes the host's style on every scroll frame. Neither must drop the
+      // cached input list or schedule another scan.
+      let relevant = false;
       for (let i = 0; i < records.length; i++) {
         const record = records[i];
-        if (record.target === document.documentElement) {
+        const target = record.target;
+        if (target && target.nodeType === 1 && target.closest && target.closest('[data-keepass-cat]')) continue;
+        if (target === document.documentElement) {
           const added = Array.prototype.slice.call(record.addedNodes);
           const removed = Array.prototype.slice.call(record.removedNodes);
           const touchesUs = added.concat(removed).some(function (node) {
@@ -594,9 +622,14 @@ export function initInlineIcon() {
           });
           if (touchesUs) continue;
         }
-        scheduleScan();
-        return;
+        relevant = true;
+        break;
       }
+      if (!relevant) return;
+      // The DOM changed: the cached input list (which includes open shadow
+      // roots) is stale now.
+      invalidateInputCache(document);
+      scheduleScan();
     });
     // `attributes` matters as much as `childList`: a login form that lives in the
     // DOM but is revealed by a class/style change (a modal) produces no node

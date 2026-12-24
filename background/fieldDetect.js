@@ -30,29 +30,60 @@ export function invalidateInputCache(doc) {
   inputCache.delete(doc || document);
 }
 
-function walkInputs(el, out) {
-  if (!el) return;
-  if (el.tagName === 'INPUT') out.push(el);
-  const shadow = el.shadowRoot;
-  if (shadow) {
-    for (let c = shadow.firstElementChild; c; c = c.nextElementSibling) walkInputs(c, out);
+function isShadowInput(field) {
+  var root = field.getRootNode && field.getRootNode();
+  return !!root && root.nodeType === 11; // ShadowRoot (DocumentFragment)
+}
+
+// Iterative pre-order of the shadow-including tree: the host, then its shadow
+// subtree, then its light children. The stack avoids a RangeError on a very
+// deep DOM. `roots` collects the open shadow roots found on the way, so the
+// icon can observe them too (document observers cannot see a shadow tree).
+function walkInputs(rootEl, inputs, roots) {
+  const stack = [rootEl];
+  while (stack.length) {
+    const el = stack.pop();
+    if (!el) continue;
+    if (el.tagName === 'INPUT') inputs.push(el);
+    const shadow = el.shadowRoot;
+    if (shadow) {
+      roots.push(shadow);
+      // Push the light children first so the shadow subtree is popped first.
+      const lightChildren = el.children;
+      for (let i = lightChildren.length - 1; i >= 0; i--) stack.push(lightChildren[i]);
+      const shadowChildren = shadow.children;
+      for (let i = shadowChildren.length - 1; i >= 0; i--) stack.push(shadowChildren[i]);
+    } else {
+      const children = el.children;
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
   }
-  for (let c = el.firstElementChild; c; c = c.nextElementSibling) walkInputs(c, out);
+}
+
+function cachedTree(doc) {
+  const document_ = doc || document;
+  let cached = inputCache.get(document_);
+  if (!cached) {
+    const inputs = [];
+    const roots = [];
+    walkInputs(document_.documentElement, inputs, roots);
+    cached = { inputs: inputs, roots: roots };
+    inputCache.set(document_, cached);
+  }
+  return cached;
 }
 
 export function collectInputs(doc) {
-  const document_ = doc || document;
-  let cached = inputCache.get(document_);
-  if (cached) return cached;
-  const out = [];
-  walkInputs(document_.documentElement, out);
-  inputCache.set(document_, out);
-  return out;
+  return cachedTree(doc).inputs;
+}
+
+export function collectShadowRoots(doc) {
+  return cachedTree(doc).roots;
 }
 
 // document.activeElement is the shadow host when focus is inside its shadow
 // tree; follow it down to the real focused field.
-function deepActiveElement(doc) {
+export function deepActiveElement(doc) {
   let active = doc.activeElement;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) {
     active = active.shadowRoot.activeElement;
@@ -261,11 +292,15 @@ export function collectFields(doc, win) {
             break;
           }
           //stop searching if we encounter another visible non-password field (likely next form section)
+          // (a shadow-tree text field that is not a username candidate does not
+          // count: an unrelated web-component input must not cut the light-DOM
+          // username/password pair we already found before shadow roots existed)
           if (
             isFillableField(candidate, document_) &&
             !isCurrentPasswordField(candidate, document_) &&
             isElementInViewport(candidate, window_) &&
-            isVisible(candidate)
+            isVisible(candidate) &&
+            !(isShadowInput(candidate) && !isUsernameCandidate(candidate))
           ) {
             break;
           }
@@ -298,6 +333,14 @@ export function collectFields(doc, win) {
           lonelyPasswords.push(field);
         }
       } else {
+        // A shadow-tree text input only counts as a username when it carries a
+        // username signal. Otherwise an unrelated web-component field (a header
+        // search box, ...) sitting between the light-DOM username and password
+        // would steal a pairing that worked before shadow roots were scanned.
+        if (isShadowInput(field) && !isUsernameCandidate(field)) {
+          lastFieldWasPassword = false;
+          return;
+        }
         possibleUserName = field;
         lastFieldWasPassword = false;
         if (isUsernameCandidate(field)) usernameCandidates.push(field);

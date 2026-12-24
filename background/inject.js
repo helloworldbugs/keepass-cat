@@ -3,6 +3,8 @@ import { initInlineIcon } from './icon.js';
 import {
   collectFields,
   collectInputs,
+  collectShadowRoots,
+  deepActiveElement,
   invalidateInputCache,
   qualifiesForUsernameOnly,
   hasVisibleFillablePasswordField,
@@ -332,7 +334,7 @@ var filler = (function () {
   }
 
   function fillTotpAtCursor(code) {
-    var activeElem = document.activeElement;
+    var activeElem = deepActiveElement(document);
     if (activeElem && activeElem.tagName === 'INPUT' && isVisible(activeElem)) {
       fillField(activeElem, code);
     }
@@ -364,11 +366,41 @@ initInlineIcon();
 
   var lastSent = { key: '', at: 0 };
 
+  // A submit event is not composed: it never crosses a shadow boundary, so the
+  // document-level submit listener cannot see a form inside an open shadow
+  // root. Attach the same capture to each shadow root we meet (the ones the
+  // scan found, plus any root on a composed focusin/click path).
+  var armedRoots = new WeakSet();
+  function armShadowRoot(node) {
+    if (!node || node.nodeType !== 11 || armedRoots.has(node)) return;
+    armedRoots.add(node);
+    node.addEventListener('submit', capture, true);
+  }
+  function armShadowRootsInPath(e) {
+    if (!e.composedPath) return;
+    var path = e.composedPath();
+    for (var i = 0; i < path.length; i++) {
+      if (path[i] && path[i].nodeType === 11) armShadowRoot(path[i]);
+    }
+  }
+  try {
+    collectShadowRoots(document).forEach(armShadowRoot);
+  } catch (e) {}
+  document.addEventListener('focusin', armShadowRootsInPath, true);
+
   function looksLikeNewPassword(pw) {
     var ac = (pw.getAttribute('autocomplete') || '').toLowerCase();
     if (ac.indexOf('new-password') >= 0) return true;
-    var scope = pw.form || document;
-    var passwords = scope.querySelectorAll('input[type="password"]');
+    var passwords;
+    if (pw.form) {
+      passwords = pw.form.querySelectorAll('input[type="password"]');
+    } else {
+      // pw.form is null when the form (or the field) is a web component: fall
+      // back to the shadow-aware list instead of document.querySelectorAll.
+      passwords = collectInputs(document).filter(function (f) {
+        return (f.getAttribute('type') || '').toLowerCase() === 'password';
+      });
+    }
     var filled = 0;
     for (var i = 0; i < passwords.length; i++) {
       if (passwords[i].value) filled += 1;
@@ -453,7 +485,11 @@ initInlineIcon();
     'click',
     function (e) {
       try {
-        var t = e.target;
+        // composedPath()[0] is the real element: a document listener only sees
+        // the retargeted shadow host as e.target.
+        var path = e.composedPath ? e.composedPath() : [];
+        var t = path.length ? path[0] : e.target;
+        armShadowRootsInPath(e);
         if (!t || !t.closest) return;
         var btn = t.closest('button, input[type="submit"], input[type="button"], [role="button"]');
         if (!btn || !isSubmitLikeButton(btn)) return;
@@ -468,7 +504,9 @@ initInlineIcon();
     function (e) {
       try {
         if (e.key !== 'Enter') return;
-        var t = e.target;
+        var path = e.composedPath ? e.composedPath() : [];
+        var t = path.length ? path[0] : e.target;
+        armShadowRootsInPath(e);
         if (t && t.tagName === 'INPUT' && t.type === 'password' && t.value) capture();
       } catch (ex) {}
     },
