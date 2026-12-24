@@ -26,6 +26,7 @@ import { startExtBridge } from './extBridge.js';
 function Background(protectedMemory, localMemory, settings) {
   console.log('Background worker registered.');
   var extAccess = new ExtAccess();
+  var extBridge = null;
 
   // The matching rule reads its switch once at startup and follows later changes,
   // so the badge, the in-page icon, autofill and the shortcut all agree on whether
@@ -231,6 +232,13 @@ function Background(protectedMemory, localMemory, settings) {
 
   function handleMessage(message, sender, sendResponse) {
     if (!message || !message.m) return; //message format unrecognized
+
+    if (message.m == 'extAccessRetry') {
+      // 重连: skip the current backoff delay for one client and try at once.
+      if (extBridge) extBridge.retry(message.clientId);
+      sendResponse({ ok: true });
+      return;
+    }
 
     if (message.m == 'showMessage') {
       showSystemNotification(message.text, message.expire);
@@ -1206,11 +1214,13 @@ function Background(protectedMemory, localMemory, settings) {
   // The local-AI bridge: the extension dials out to the MCP bridge's loopback
   // WebSocket and serves the read-only protocol on it. Off unless the user
   // switches it on in the External Access settings.
-  startExtBridge({
-    extAccess: extAccess,
-    getEntries: unlockedEntries,
-    decrypt: decryptProtectedField,
-    version: chrome.runtime.getManifest().version,
+  extAccess.ensureSchema().then(function () {
+    extBridge = startExtBridge({
+      extAccess: extAccess,
+      getEntries: unlockedEntries,
+      decrypt: decryptProtectedField,
+      version: chrome.runtime.getManifest().version,
+    });
   });
 }
 

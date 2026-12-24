@@ -4,22 +4,24 @@
  * The extension's side of the local-AI bridge.
  *
  * Extensions cannot listen on sockets, so the roles are inverted: the MCP bridge
- * (started by the AI client) runs the WebSocket *server* on 127.0.0.1, and this
- * module is the *client* that keeps a connection to it while external access is
- * enabled. Requests arrive on that connection; the bridge authenticates itself
- * first (see lib/extApi/protocol.js) and nothing sensitive crosses before that.
+ * (started by the AI client) runs the WebSocket *server* on 127.0.0.1 and this
+ * module is the *client*. Each assigned client has its own port, its own
+ * connection and its own user-controlled "wantConnected" flag.
  *
- * MV3 notes: the service worker dies and the socket dies with it, so reconnects
- * are driven from three directions - worker start, config changes, and a
- * repeating alarm that wakes the worker and re-dials while the feature is on.
- * The alarm is also what notices the bridge starting *after* the worker did
- * (the common case: the user opens their AI tool later in the day).
+ * Connection lifecycle:
+ *   - nothing happens until the user clicks 连接 on a client (wantConnected=true)
+ *   - a connection dropped without the user pressing 断开 is retried with a
+ *     backoff (2s / 5s / 10s / 30s), and the keepalive alarm re-dials when the
+ *     MV3 service worker was asleep and its timers died with it
+ *   - 断开 (wantConnected=false) clears the timer and closes the socket for good
+ *   - the master switch (extAccess.enabled) off closes everything
  */
 
 import { createExtApi } from '@/lib/extApi/protocol.js';
 
 const KEEPALIVE_ALARM = 'extBridgeKeepalive';
 const KEEPALIVE_PERIOD_MIN = 0.5;
+const RETRY_DELAYS_MS = [2000, 5000, 10000, 30000];
 
 /*
  * deps:
@@ -29,9 +31,8 @@ const KEEPALIVE_PERIOD_MIN = 0.5;
  *   version    extension version string
  */
 function startExtBridge(deps) {
-  var socket = null;
-  var connecting = false;
-  var currentApi = null;
+  // clientId -> { socket, api, connecting, attempts, timer }
+  var conns = new Map();
 
   function ensureAlarm(on) {
     if (on) {
@@ -41,192 +42,197 @@ function startExtBridge(deps) {
     }
   }
 
-  function closeSocket() {
-    if (!socket) return;
-    try {
-      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
-      socket.close();
-    } catch (e) {
-      /* already gone */
-    }
-    socket = null;
-    currentApi = null;
-    // The onclose handler was just detached, so the status has to be cleared
-    // here: otherwise the settings page keeps showing "connected" after a
-    // revoke, an expiry, or the feature being switched off.
-    deps.extAccess.patchStatus({
-      connected: false,
-      authenticated: false,
-      clientId: '',
-      clientName: '',
-      connectedAt: 0,
-    });
-  }
-
-  function connect() {
-    if (socket || connecting) return;
-    deps.extAccess.getConfig().then(function (config) {
-      if (!config.enabled) {
-        ensureAlarm(false);
-        return;
-      }
-      connecting = true;
-      var ws;
-      try {
-        ws = new WebSocket('ws://127.0.0.1:' + config.port + '/');
-      } catch (e) {
-        connecting = false;
-        return;
-      }
-      var api = createExtApi({
-        extAccess: deps.extAccess,
-        getEntries: deps.getEntries,
-        decrypt: deps.decrypt,
-        version: deps.version,
-      });
-      currentApi = api;
-      ws.onopen = function () {
-        socket = ws;
-        connecting = false;
-        ensureAlarm(true);
-        console.log('[ext-bridge] connected to the MCP bridge on port', config.port);
-        deps.extAccess.patchStatus({
-          connected: true,
-          authenticated: false,
-          clientId: '',
-          clientName: '',
-          connectedAt: Date.now(),
-          lastRequestAt: 0,
-          error: '',
-        });
-      };
-      ws.onmessage = function (event) {
-        api
-          .handle(String(event.data))
-          .then(function (outcome) {
-            if (outcome.response) {
-              try {
-                ws.send(JSON.stringify(outcome.response));
-              } catch (e) {
-                /* socket died mid-answer */
-              }
-            }
-            // A failed handshake is the end of the connection: the peer could not
-            // prove it is a paired client, so nothing else it says is interesting.
-            if (outcome.fatal) closeSocket();
-          })
-          .catch(function () {
-            /* a handler bug must not kill the socket */
-          });
-      };
-      ws.onerror = function () {
-        // onclose follows and does the cleanup.
-      };
-      ws.onclose = function () {
-        if (socket === ws) {
-          socket = null;
-          currentApi = null;
-        }
-        connecting = false;
-        // Nothing listening is the normal state (the AI is not running), so the
-        // keepalive alarm simply tries again later.
-        deps.extAccess.patchStatus({
-          connected: false,
-          authenticated: false,
-          clientId: '',
-          clientName: '',
-          connectedAt: 0,
-        });
-      };
-    });
+  function patch(clientId, p) {
+    deps.extAccess.patchClientStatus(clientId, p).catch(function () {});
   }
 
   /*
-   * Drops a live connection whose client expired while it was open.
-   *
-   * Expiry is already enforced per request (isClientActive), but nothing else
-   * would notice: no storage event fires when time passes, so without this the
-   * socket would stay connected - and the settings page would keep showing
-   * "connected" - until the next request happened to fail. The keepalive alarm
-   * runs every 30 seconds, which bounds the lag.
+   * The user asked to disconnect (or the client was revoked / deleted): stop
+   * retrying, close the socket, leave the status at "not connected, no error".
    */
-  function dropIfExpired() {
-    if (!socket || !currentApi) return;
-    var clientId = currentApi.currentClientId();
-    if (!clientId) return;
-    deps.extAccess.isClientActive(clientId).then(function (active) {
-      if (active) return;
-      deps.extAccess.appendAudit({
-        client: '',
-        method: 'kc.session',
-        target: '',
-        result: 'expired',
-      });
-      closeSocket();
-    });
-  }
-
-  function ensure() {
-    deps.extAccess.getConfig().then(function (config) {
-      if (config.enabled) connect();
-      else {
-        closeSocket();
-        ensureAlarm(false);
+  function stopClient(clientId) {
+    var conn = conns.get(clientId);
+    if (!conn) return;
+    conns.delete(clientId);
+    if (conn.timer) clearTimeout(conn.timer);
+    conn.timer = null;
+    var ws = conn.socket;
+    conn.socket = null;
+    conn.api = null;
+    conn.connecting = false;
+    if (ws) {
+      try {
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        ws.close();
+      } catch (e) {
+        /* already gone */
       }
+    }
+    patch(clientId, { connected: false, authenticated: false, connectedAt: 0, error: '' });
+  }
+
+  function stopAll() {
+    Array.from(conns.keys()).forEach(stopClient);
+  }
+
+  /*
+   * After a connection we did not deliberately close: try again with a growing
+   * delay. The alarm re-dials as well if the worker was asleep and this timer
+   * died with it.
+   */
+  function scheduleRetry(conn) {
+    var delay = RETRY_DELAYS_MS[Math.min(conn.attempts, RETRY_DELAYS_MS.length - 1)];
+    conn.attempts += 1;
+    conn.timer = setTimeout(function () {
+      conn.timer = null;
+      ensure();
+    }, delay);
+  }
+
+  function startConnect(client) {
+    var conn = conns.get(client.id);
+    if (!conn) {
+      conn = { socket: null, api: null, connecting: false, attempts: 0, timer: null, lastError: '' };
+      conns.set(client.id, conn);
+    }
+    if (conn.socket || conn.connecting) return;
+    if (conn.timer) {
+      clearTimeout(conn.timer);
+      conn.timer = null;
+    }
+    conn.connecting = true;
+    var ws;
+    try {
+      ws = new WebSocket('ws://127.0.0.1:' + client.port + '/');
+    } catch (e) {
+      conn.connecting = false;
+      return;
+    }
+    var api = createExtApi({
+      extAccess: deps.extAccess,
+      getEntries: deps.getEntries,
+      decrypt: deps.decrypt,
+      version: deps.version,
+    });
+    conn.api = api;
+
+    ws.onopen = function () {
+      conn.socket = ws;
+      conn.connecting = false;
+      conn.attempts = 0;
+      conn.lastError = '';
+      console.log('[ext-bridge] connected to the MCP bridge for', client.name, 'on port', client.port);
+      patch(client.id, {
+        connected: true,
+        authenticated: false,
+        connectedAt: Date.now(),
+        lastRequestAt: 0,
+        error: '',
+      });
+    };
+    ws.onmessage = function (event) {
+      api
+        .handle(String(event.data))
+        .then(function (outcome) {
+          if (outcome.response) {
+            try {
+              ws.send(JSON.stringify(outcome.response));
+            } catch (e) {
+              /* socket died mid-answer */
+            }
+            if (outcome.response.error && outcome.response.error.code) {
+              conn.lastError = String(outcome.response.error.code);
+              patch(client.id, { error: conn.lastError });
+            }
+          }
+          // A failed handshake is the end of the connection: the peer could not
+          // prove it is a paired client, so nothing else it says is interesting.
+          if (outcome.fatal) {
+            try {
+              ws.close();
+            } catch (e) {
+              /* already gone */
+            }
+          }
+        })
+        .catch(function () {
+          /* a handler bug must not kill the socket */
+        });
+    };
+    ws.onerror = function () {
+      // onclose follows and does the cleanup.
+    };
+    ws.onclose = function () {
+      // We closed it ourselves (stopClient removed the conn first) - no retry.
+      if (conns.get(client.id) !== conn) return;
+      conn.socket = null;
+      conn.api = null;
+      conn.connecting = false;
+      patch(client.id, {
+        connected: false,
+        authenticated: false,
+        connectedAt: 0,
+        error: conn.lastError || 'connect_failed',
+      });
+      // The user did not press 断开: this was an unexpected drop (or the bridge
+      // was not listening yet). Keep trying.
+      scheduleRetry(conn);
+    };
+  }
+
+  /*
+   * Reconciles the wanted set with the live connections: connects wanted clients
+   * that have no connection, and stops connections for clients that no longer
+   * want to be connected (or were revoked, or the master switch went off).
+   */
+  function ensure() {
+    return deps.extAccess.getConfig().then(function (config) {
+      return deps.extAccess.listClients().then(function (clients) {
+        var wanted = {};
+        if (config.enabled) {
+          clients.forEach(function (c) {
+            if (c.wantConnected && !c.revokedAt) wanted[c.id] = c;
+          });
+        }
+        Array.from(conns.keys()).forEach(function (id) {
+          if (!wanted[id]) stopClient(id);
+        });
+        Object.keys(wanted).forEach(function (id) {
+          var conn = conns.get(id);
+          if (conn && conn.timer) return; // a backoff retry is already scheduled
+          if (!conn || (!conn.socket && !conn.connecting)) startConnect(wanted[id]);
+        });
+        ensureAlarm(Object.keys(wanted).length > 0);
+      });
     });
   }
 
-  // Re-dial while the feature is on, and reap an expired session. The alarm also
-  // wakes the worker, which is how a bridge started hours later still gets picked
-  // up.
+  /* 重连: skip the current backoff delay and try right now. */
+  function retry(clientId) {
+    var conn = conns.get(clientId);
+    if (conn && conn.timer) {
+      clearTimeout(conn.timer);
+      conn.timer = null;
+    }
+    return ensure();
+  }
+
+  // The alarm keeps retrying while anything is wanted and wakes the worker so a
+  // bridge started after the worker was asleep is still picked up.
   chrome.alarms.onAlarm.addListener(function (alarm) {
     if (alarm.name !== KEEPALIVE_ALARM) return;
     ensure();
-    dropIfExpired();
   });
 
-  // Config edits apply immediately: off tears down, on dials right away, a port
-  // change reconnects.
+  // Config edits, connect/disconnect clicks and client edits all land here.
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== 'local') return;
-    if (changes.extAccess) {
-      closeSocket();
-      ensure();
-      return;
-    }
-    // Revoking a client must close its live connection immediately. The protocol
-    // also refuses every request once the client is gone, so this only makes the
-    // AI notice a moment sooner.
-    if (changes.extAccessClients && socket && currentApi) {
-      var clientId = currentApi.currentClientId();
-      if (clientId) {
-        deps.extAccess.isClientActive(clientId).then(function (active) {
-          if (active) return;
-          // Recorded explicitly: the connection is dropped before the next request
-          // can be refused, so this is the only trace that the session ended on a
-          // revoke rather than on the browser closing.
-          deps.extAccess.listClients().then(function (clients) {
-            var stale = clients.filter(function (c) {
-              return c.id === clientId;
-            })[0];
-            deps.extAccess.appendAudit({
-              client: stale ? stale.name : clientId,
-              method: 'kc.session',
-              target: '',
-              result: 'revoked',
-            });
-          });
-          console.log('[ext-bridge] client revoked or expired; dropping the connection');
-          closeSocket();
-        });
-      }
-    }
+    if (changes.extAccess || changes.extAccessClients) ensure();
   });
 
-  // First attempt as the worker comes up.
   ensure();
 
-  return { ensure: ensure };
+  return { ensure: ensure, retry: retry };
 }
 
 export { startExtBridge };

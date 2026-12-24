@@ -2,10 +2,10 @@
 /*
  * External Access: pairing and policy for local AI clients (MCP bridge).
  *
- * Everything is decided here, once: which scopes exist, which groups are
- * visible, how long a token lives. There is deliberately no per-request
- * approval - the AI is a background tool, and the audit list below is the way
- * to notice it doing something unexpected.
+ * Each client gets its own port, its own one-time pairing code and its own
+ * fixed permission scopes. The user connects a client explicitly (连接); the
+ * background then dials that client's port and keeps retrying after an
+ * unexpected drop until the user presses 断开.
  */
 export default {
   props: {
@@ -17,54 +17,27 @@ export default {
       ready: false,
       config: null,
       clients: [],
+      statusMap: {},
       audit: [],
       auditLimit: 500,
       groups: [],
       groupsLocked: false,
       groupsLoading: false,
-      guideName: '',
+      newName: '',
+      newScopes: { groups: true, entries: true, otp: false, secrets: false },
+      newGroupMode: 'all',
+      newGroupIds: [],
       guideText: '',
       copiedHint: false,
       nameError: '',
       toast: '',
       toastTimer: null,
       busyId: '',
-      ttlOptions: [3600, 28800, 86400, 259200, 604800, 1209600, 2592000],
-      status: {
-        connected: false,
-        authenticated: false,
-        clientId: '',
-        clientName: '',
-        connectedAt: 0,
-        lastRequestAt: 0,
-        error: '',
-      },
-      // Ticks once a second so the "connected for" counter keeps moving; the
-      // underlying status itself arrives pushed from storage.
-      now: Date.now(),
-      ticker: null,
-      statusListener: null,
+      scopeKeys: ['groups', 'entries', 'otp', 'secrets'],
+      listener: null,
     };
   },
   computed: {
-    statusText() {
-      if (!this.config || !this.config.enabled) return this.$t('External access is off');
-      if (!this.status.connected) return this.$t('Waiting for the MCP bridge');
-      if (!this.status.authenticated) return this.$t('Connected, waiting for authentication');
-      const name = this.status.clientName || this.$t('an unknown client');
-      return this.$t('Connected by {0}', name);
-    },
-    statusDetail() {
-      if (!this.status.connected || !this.status.authenticated) return '';
-      if (!this.status.connectedAt) return '';
-      return this.$t('for {0}', this.duration(this.now - this.status.connectedAt));
-    },
-    statusClass() {
-      if (!this.config || !this.config.enabled) return 'off';
-      if (this.status.connected && this.status.authenticated) return 'online';
-      if (this.status.connected) return 'pending';
-      return 'offline';
-    },
     // The table stays short no matter how busy the bridge is: the newest few
     // rows, with the full history one Export away.
     visibleAudit() {
@@ -73,49 +46,29 @@ export default {
   },
   mounted() {
     this.reload();
-    this.loadStatus();
-    // Real-time: the background rewrites the status blob whenever the socket
-    // opens, closes or authenticates, and storage.onChanged delivers it here.
-    this.statusListener = (changes, area) => {
+    this.extAccess.getStatusMap().then((map) => {
+      this.statusMap = map || {};
+    });
+    // Real-time: the background rewrites the per-client status blob whenever a
+    // socket opens, closes or authenticates, and storage.onChanged delivers it.
+    this.listener = (changes, area) => {
       if (area === 'session' && changes.extAccessStatus) {
-        this.status = Object.assign({}, this.status, changes.extAccessStatus.newValue || {});
+        this.statusMap = changes.extAccessStatus.newValue || {};
       }
       if (area === 'local' && changes.extAccessClients) {
-        // A new client appears the moment pairing completes, without a reload.
         this.clients = changes.extAccessClients.newValue || [];
       }
       if (area === 'local' && changes.extAccessAudit) {
         this.audit = changes.extAccessAudit.newValue || [];
       }
     };
-    chrome.storage.onChanged.addListener(this.statusListener);
-    this.ticker = setInterval(() => {
-      this.now = Date.now();
-    }, 1000);
+    chrome.storage.onChanged.addListener(this.listener);
   },
   beforeDestroy() {
-    if (this.statusListener) chrome.storage.onChanged.removeListener(this.statusListener);
-    if (this.ticker) clearInterval(this.ticker);
+    if (this.listener) chrome.storage.onChanged.removeListener(this.listener);
     if (this.toastTimer) clearTimeout(this.toastTimer);
   },
   methods: {
-    async loadStatus() {
-      this.status = await this.extAccess.getStatus();
-    },
-    duration(ms) {
-      const total = Math.max(0, Math.floor(ms / 1000));
-      const h = Math.floor(total / 3600);
-      const m = Math.floor((total % 3600) / 60);
-      const s = total % 60;
-      if (h) return this.$t('{0}h {1}m', h, m);
-      if (m) return this.$t('{0}m {1}s', m, s);
-      return this.$t('{0}s', s);
-    },
-    ttlLabel(seconds) {
-      if (seconds < 86400) return this.$t('{0} hours', seconds / 3600);
-      const days = seconds / 86400;
-      return days === 1 ? this.$t('1 day') : this.$t('{0} days', days);
-    },
     async reload() {
       this.config = await this.extAccess.getConfig();
       this.clients = await this.extAccess.listClients();
@@ -151,58 +104,48 @@ export default {
     toggleEnabled() {
       this.save({ enabled: this.config.enabled });
     },
-    toggleScope(key) {
-      const scopes = Object.assign({}, this.config.scopes);
-      scopes[key] = !scopes[key];
-      this.save({ scopes });
+
+    /* ------------------------------------------- new client form (draft) */
+
+    toggleNewScope(key) {
+      this.newScopes = Object.assign({}, this.newScopes, { [key]: !this.newScopes[key] });
     },
-    setGroupMode(mode) {
-      this.save({ groupMode: mode });
+    setNewGroupMode(mode) {
+      this.newGroupMode = mode;
       // Switching to the picker re-reads the groups: the vault may have been
       // unlocked (or its cache lapsed) since this page was opened.
       if (mode === 'selected') this.loadGroups();
     },
-    toggleGroup(uuid) {
-      const ids = this.config.groupIds.slice();
+    toggleNewGroup(uuid) {
+      const ids = this.newGroupIds.slice();
       const ix = ids.indexOf(uuid);
       if (ix >= 0) ids.splice(ix, 1);
       else ids.push(uuid);
-      this.save({ groupIds: ids });
+      this.newGroupIds = ids;
     },
-    saveTtl() {
-      this.save({ tokenTtlSeconds: this.config.tokenTtlSeconds });
-    },
-    savePort() {
-      let port = parseInt(this.config.port, 10);
-      if (!(port >= 1024 && port <= 65535)) port = 19455;
-      this.config.port = port;
-      this.save({ port });
-    },
-    saveRateLimit() {
-      let rate = parseInt(this.config.rateLimitPerMin, 10);
-      if (!(rate >= 1 && rate <= 600)) rate = 60;
-      this.config.rateLimitPerMin = rate;
-      this.save({ rateLimitPerMin: rate });
-    },
-    scopeSummary() {
-      const s = this.config.scopes;
+    scopeSummary(scopes) {
+      const s = scopes || {};
       const on = [];
-      if (s.groups) on.push(this.$t('group list'));
-      if (s.entries) on.push(this.$t('entry metadata (title / username / URL)'));
-      if (s.otp) on.push(this.$t('current OTP codes'));
-      if (s.secrets) on.push(this.$t('passwords, notes and custom fields'));
-      return on.join(', ');
+      if (s.groups) on.push(this.$t('scope.groups'));
+      if (s.entries) on.push(this.$t('scope.entries'));
+      if (s.otp) on.push(this.$t('scope.otp'));
+      if (s.secrets) on.push(this.$t('scope.secrets'));
+      return on.join(', ') || '—';
     },
-    async generateGuide() {
-      const name = (this.guideName || '').trim();
-      // A client without a name would be indistinguishable in the list and in the
-      // audit log, so the form refuses to continue without one.
-      if (!name) {
-        this.nameError = this.$t('A client name is required');
-        return;
-      }
-      this.nameError = '';
-      const { code } = await this.extAccess.createBootstrap(name);
+    groupPath(uuid) {
+      const g = this.groups.find((x) => x.uuid === uuid);
+      return g ? g.path : uuid;
+    },
+    groupSummary(client) {
+      if (client.groupMode !== 'selected') return this.$t('All groups');
+      const names = (client.groupIds || []).map((id) => this.groupPath(id));
+      return this.$t('Only the selected groups (sub-groups included)') + ': ' + (names.join(', ') || '—');
+    },
+    maskCode(code) {
+      if (!code) return '';
+      return code.slice(0, 7) + '…' + code.slice(-4);
+    },
+    buildGuide(client) {
       const bridgeUrl = 'https://raw.githubusercontent.com/helloworldbugs/keepass-cat/main/bridge/keepass-cat-mcp.mjs';
       const lines = [
         this.$t('Please set up MCP access to my Keepass Cat password vault:'),
@@ -212,22 +155,53 @@ export default {
         '   - ' + this.$t('name') + ': keepass-cat',
         '   - ' + this.$t('command') + ': node <' + this.$t('path to keepass-cat-mcp.mjs') + '>',
         '   - ' + this.$t('environment variables') + ':',
-        '     KEEPASS_CAT_BOOTSTRAP=' + code + '  (' + this.$t('one-time pairing code, expires in 15 minutes') + ')',
-        '     KEEPASS_CAT_PORT=' + this.config.port,
+        '     KEEPASS_CAT_PORT=' + client.port,
+        '     KEEPASS_CAT_BOOTSTRAP=' + client.code + '  (' + this.$t('one-time pairing code') + ')',
         this.$t('3. Then call the keepass_status tool and tell me the result.'),
         '',
-        this.$t('This access is read-only; I granted these scopes:') + ' ' + this.scopeSummary() + '.',
+        this.$t('This access is read-only; I granted these scopes:') + ' ' + this.scopeSummary(client.scopes) + '.',
+        this.$t('Group restriction') + ': ' + this.groupSummary(client),
         this.$t('When the vault is locked, tools answer "locked" - just tell me to unlock it.'),
       ];
-      this.guideText = lines.join('\n');
-      this.copiedHint = false;
+      return lines.join('\n');
+    },
+    async generateGuide() {
+      const name = (this.newName || '').trim();
+      // A client without a name would be indistinguishable in the list and in the
+      // audit log, so the form refuses to continue without one.
+      if (!name) {
+        this.nameError = this.$t('A client name is required');
+        return;
+      }
+      this.nameError = '';
       try {
-        await navigator.clipboard.writeText(this.guideText);
-        this.copiedHint = true;
-        setTimeout(() => (this.copiedHint = false), 2000);
+        const result = await this.extAccess.createClient(name, {
+          scopes: this.newScopes,
+          groupMode: this.newGroupMode,
+          groupIds: this.newGroupIds,
+        });
+        this.guideText = this.buildGuide(result.client);
+        this.copiedHint = false;
+        try {
+          await navigator.clipboard.writeText(this.guideText);
+          this.copiedHint = true;
+          setTimeout(() => (this.copiedHint = false), 2000);
+          this.showToast(this.$t('Guide copied. Paste it to the AI to finish pairing.'));
+        } catch (e) {
+          // Clipboard unavailable: the text stays on screen for manual copying.
+          this.showToast(this.$t('Copy failed - select the text below and copy it by hand.'));
+        }
+      } catch (e) {
+        this.nameError = (e && e.message) || String(e);
+      }
+    },
+    async copyGuide(client) {
+      const text = this.buildGuide(client);
+      try {
+        await navigator.clipboard.writeText(text);
         this.showToast(this.$t('Guide copied. Paste it to the AI to finish pairing.'));
       } catch (e) {
-        // Clipboard unavailable: the text stays on screen for manual copying.
+        this.guideText = text;
         this.showToast(this.$t('Copy failed - select the text below and copy it by hand.'));
       }
     },
@@ -236,50 +210,77 @@ export default {
       if (this.toastTimer) clearTimeout(this.toastTimer);
       this.toastTimer = setTimeout(() => (this.toast = ''), 2200);
     },
+
+    /* ---------------------------------------------------- connection state */
+
+    isConnected(client) {
+      const st = this.statusMap[client.id];
+      return !!(st && st.connected);
+    },
+    errorText(code) {
+      if (code === 'connect_failed') {
+        return this.$t('Cannot reach the bridge. Is the MCP client running?');
+      }
+      if (code === 'unauthorized') return this.$t('the pairing code or token was refused');
+      if (code === 'disabled') return this.$t('External access is switched off');
+      return String(code);
+    },
+    statusOf(client) {
+      const st = this.statusMap[client.id] || {};
+      if (client.revokedAt) return { key: 'revoked', text: this.$t('revoked') };
+      if (st.connected && st.authenticated) return { key: 'online', text: this.$t('Connected') };
+      if (st.connected) return { key: 'pending', text: this.$t('Connected, waiting for authentication') };
+      if (client.wantConnected) {
+        if (st.error) return { key: 'retrying', text: this.$t('Reconnecting...') + ': ' + this.errorText(st.error) };
+        return { key: 'connecting', text: this.$t('Connecting...') };
+      }
+      return { key: 'idle', text: this.$t('Not connected') };
+    },
+    clientState(client) {
+      if (client.revokedAt) return this.$t('revoked');
+      if (!client.tokenHash) return this.$t('pending pairing');
+      return this.$t('paired');
+    },
+    connectAction(client) {
+      if (!client.wantConnected) {
+        return { action: 'connect', label: this.$t('Connect'), cls: 'btn-connect' };
+      }
+      if (this.isConnected(client)) {
+        return { action: 'disconnect', label: this.$t('Disconnect'), cls: 'btn-disconnect' };
+      }
+      return { action: 'retry', label: this.$t('Reconnect'), cls: 'btn-reconnect' };
+    },
+    onConnectAction(client) {
+      const action = this.connectAction(client).action;
+      if (action === 'connect') this.connect(client);
+      else if (action === 'disconnect') this.disconnect(client);
+      else this.retry(client);
+    },
+    async connect(client) {
+      await this.extAccess.setWantConnected(client.id, true);
+    },
+    async disconnect(client) {
+      await this.extAccess.setWantConnected(client.id, false);
+    },
+    retry(client) {
+      chrome.runtime.sendMessage({ m: 'extAccessRetry', clientId: client.id });
+    },
+
+    /* ------------------------------------------------------- client editing */
+
     async revoke(client) {
       this.busyId = client.id;
       await this.extAccess.revokeClient(client.id);
-      this.clients = await this.extAccess.listClients();
       this.busyId = '';
     },
-    // Re-pairing an existing client: the old token dies and a fresh bootstrap
-    // code is generated under the same name.
-    async regenerate(client) {
+    async removeClient(client) {
+      if (!window.confirm(this.$t('Delete this client?'))) return;
       this.busyId = client.id;
-      await this.extAccess.revokeClient(client.id);
-      this.guideName = client.name;
-      await this.generateGuide();
-      this.clients = await this.extAccess.listClients();
+      await this.extAccess.removeClient(client.id);
       this.busyId = '';
     },
     fmtTime(ts) {
       return ts ? new Date(ts).toLocaleString() : '—';
-    },
-    clientState(client) {
-      if (client.revokedAt) return this.$t('revoked');
-      if (client.expiresAt && client.expiresAt < Date.now()) return this.$t('expired');
-      return this.$t('active');
-    },
-    isInactive(client) {
-      if (client.revokedAt) return true;
-      return !!(client.expiresAt && client.expiresAt < Date.now());
-    },
-    inactiveCount() {
-      return this.clients.filter((c) => this.isInactive(c)).length;
-    },
-    // Only inactive records can be removed; revoking is the way to retire a live
-    // one, and that keeps the audit trail honest.
-    async removeClient(client) {
-      this.busyId = client.id;
-      await this.extAccess.removeClient(client.id);
-      this.clients = await this.extAccess.listClients();
-      this.busyId = '';
-    },
-    async purgeInactive() {
-      this.busyId = 'purge';
-      await this.extAccess.purgeInactiveClients();
-      this.clients = await this.extAccess.listClients();
-      this.busyId = '';
     },
     async exportAudit() {
       const rows = this.audit.map((r) => ({
@@ -324,65 +325,52 @@ export default {
       </div>
     </div>
 
-    <!-- Its own row, large enough to read at a glance: the point of the page is
-         knowing who is in the vault right now. -->
-    <div class="box-bar roomy status-bar" :class="statusClass">
-      <div class="live-status">
-        <i class="fa fa-circle" />
-        <div class="status-text">
-          <span class="status-main">{{ statusText }}</span>
-          <span v-if="statusDetail" class="status-detail">{{ statusDetail }}</span>
-          <div v-if="status.error" class="status-error">{{ $t('Last session ended:') }} {{ status.error }}</div>
-        </div>
-      </div>
-    </div>
-
     <template v-if="config.enabled">
       <div class="box-bar roomy">
-        <h4>{{ $t('Scopes') }}</h4>
+        <h4>{{ $t('Pair a new client') }}</h4>
       </div>
       <div class="box-bar roomy lighter">
-        <div class="switch" v-for="scope in ['groups', 'entries', 'otp', 'secrets']" :key="scope">
+        <div class="pair-row">
+          <input
+            v-model="newName"
+            type="text"
+            :class="{ invalid: nameError }"
+            :placeholder="$t('Client name, e.g. Claude Code')"
+            @input="nameError = ''"
+          >
+        </div>
+        <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
+
+        <div class="switch" v-for="scope in scopeKeys" :key="scope">
           <label>
-            <input
-              type="checkbox"
-              :checked="config.scopes[scope]"
-              @change="toggleScope(scope)"
-            >
+            <input type="checkbox" :checked="newScopes[scope]" @change="toggleNewScope(scope)">
             <span class="lever" />
-            <span :class="{ 'secrets-warn': scope === 'secrets' }">
-              {{ $t('scope.' + scope) }}
-            </span>
+            <span :class="{ 'secrets-warn': scope === 'secrets' }">{{ $t('scope.' + scope) }}</span>
           </label>
         </div>
         <p class="totp-note">
           {{ $t('OTP tools only ever return the current code, never the OTP secret. Passwords, notes and custom field values are all behind the last switch.') }}
         </p>
-      </div>
 
-      <div class="box-bar roomy">
-        <h4>{{ $t('Group restriction') }}</h4>
-      </div>
-      <div class="box-bar roomy lighter">
         <label class="radio-row">
           <input
             type="radio"
-            name="ext-group-mode"
-            :checked="config.groupMode === 'all'"
-            @change="setGroupMode('all')"
+            name="ext-new-group-mode"
+            :checked="newGroupMode === 'all'"
+            @change="setNewGroupMode('all')"
           >
           <span>{{ $t('All groups') }}</span>
         </label>
         <label class="radio-row">
           <input
             type="radio"
-            name="ext-group-mode"
-            :checked="config.groupMode === 'selected'"
-            @change="setGroupMode('selected')"
+            name="ext-new-group-mode"
+            :checked="newGroupMode === 'selected'"
+            @change="setNewGroupMode('selected')"
           >
           <span>{{ $t('Only the selected groups (sub-groups included)') }}</span>
         </label>
-        <div v-if="config.groupMode === 'selected'" class="group-picker">
+        <div v-if="newGroupMode === 'selected'" class="group-picker">
           <div class="group-picker-head">
             <span v-if="groupsLoading" class="totp-note">{{ $t('Reading groups…') }}</span>
             <span v-else-if="groupsLocked" class="totp-note">
@@ -395,108 +383,65 @@ export default {
           <label v-for="g in groups" :key="g.uuid" class="group-row">
             <input
               type="checkbox"
-              :checked="config.groupIds.indexOf(g.uuid) >= 0"
-              @change="toggleGroup(g.uuid)"
+              :checked="newGroupIds.indexOf(g.uuid) >= 0"
+              @change="toggleNewGroup(g.uuid)"
             >
             <span>{{ g.path }}</span>
           </label>
         </div>
-      </div>
 
-      <div class="box-bar roomy">
-        <h4>{{ $t('Validity and limits') }}</h4>
-      </div>
-      <div class="box-bar roomy lighter">
-        <div class="field-row">
-          <span class="field-label">{{ $t('Token lifetime') }}</span>
-          <select v-model.number="config.tokenTtlSeconds" @change="saveTtl">
-            <option v-for="s in ttlOptions" :key="s" :value="s">
-              {{ ttlLabel(s) }}
-            </option>
-          </select>
-        </div>
-        <div class="field-row">
-          <span class="field-label">{{ $t('Bridge port') }}</span>
-          <input
-            v-model.number="config.port"
-            type="number"
-            min="1024"
-            max="65535"
-            @change="savePort"
-          >
-        </div>
-        <div class="field-row">
-          <span class="field-label">{{ $t('Rate limit (requests per minute)') }}</span>
-          <input
-            v-model.number="config.rateLimitPerMin"
-            type="number"
-            min="1"
-            max="600"
-            @change="saveRateLimit"
-          >
-        </div>
-      </div>
-
-      <div class="box-bar roomy">
-        <h4>{{ $t('Pair a new client') }}</h4>
-      </div>
-      <div class="box-bar roomy lighter">
         <div class="pair-row">
-          <input
-            v-model="guideName"
-            type="text"
-            :class="{ invalid: nameError }"
-            :placeholder="$t('Client name, e.g. Claude Code')"
-            @input="nameError = ''"
-          >
-          <button class="btn" :disabled="!guideName.trim()" @click="generateGuide">
+          <button class="btn" :disabled="!newName.trim()" @click="generateGuide">
             {{ copiedHint ? $t('Copied!') : $t('Generate guide and copy') }}
           </button>
         </div>
-        <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
         <p class="totp-note">
-          {{ $t('Paste the guide to the AI; it configures its own MCP server. The pairing code in it expires in 15 minutes and works once - the long-lived token is created on first contact and never appears in the chat.') }}
+          {{ $t('Paste the guide to the AI; it configures its own MCP server. The pairing code in it works once and does not expire.') }}
         </p>
         <pre v-if="guideText" class="guide-text">{{ guideText }}</pre>
       </div>
 
       <div class="box-bar roomy" v-if="clients.length">
-        <h4>{{ $t('Paired clients') }}</h4>
+        <h4>{{ $t('Assigned clients') }}</h4>
       </div>
       <div class="box-bar roomy lighter" v-if="clients.length">
-        <div class="clients-head">
-          <button
-            class="btn btn-small"
-            :disabled="!inactiveCount() || busyId === 'purge'"
-            @click="purgeInactive"
-          >
-            {{ $t('Remove inactive records') }}
-          </button>
-        </div>
-        <div v-for="client in clients" :key="client.id" class="client-row" :class="{ inactive: isInactive(client) }">
+        <div v-for="client in clients" :key="client.id" class="client-row" :class="{ inactive: !!client.revokedAt }">
           <div class="client-main">
             <span class="client-name">{{ client.name }}</span>
             <span class="client-state">{{ clientState(client) }}</span>
+            <span class="client-status" :class="statusOf(client).key">{{ statusOf(client).text }}</span>
           </div>
           <div class="client-sub">
-            {{ $t('paired') }} {{ fmtTime(client.createdAt) }} · {{ $t('expires') }} {{ fmtTime(client.expiresAt) }} · {{ $t('last used') }} {{ fmtTime(client.lastUsedAt) }}
+            {{ $t('Port') }} {{ client.port }}
+            <template v-if="client.code"> · {{ $t('Pairing code') }} {{ maskCode(client.code) }}</template>
+            <template v-if="client.pairedAt"> · {{ $t('paired') }} {{ fmtTime(client.pairedAt) }}</template>
+            <template v-if="client.lastUsedAt"> · {{ $t('last used') }} {{ fmtTime(client.lastUsedAt) }}</template>
+          </div>
+          <div class="client-sub">
+            {{ $t('Scopes') }}: {{ scopeSummary(client.scopes) }} · {{ groupSummary(client) }}
           </div>
           <div class="client-actions">
-            <template v-if="!isInactive(client)">
-              <button class="btn btn-small" :disabled="busyId === client.id" @click="regenerate(client)">
-                {{ $t('Re-pair') }}
+            <template v-if="!client.revokedAt">
+              <button
+                class="btn btn-small"
+                :class="connectAction(client).cls"
+                :disabled="busyId === client.id"
+                @click="onConnectAction(client)"
+              >
+                {{ connectAction(client).label }}
               </button>
-              <button class="btn btn-small" :disabled="busyId === client.id" @click="revoke(client)">
+              <button v-if="client.code" class="btn btn-small" @click="copyGuide(client)">
+                {{ $t('Copy guide') }}
+              </button>
+              <button v-if="!client.tokenHash" class="btn btn-small" :disabled="busyId === client.id" @click="removeClient(client)">
+                {{ $t('Delete') }}
+              </button>
+              <button v-else class="btn btn-small" :disabled="busyId === client.id" @click="revoke(client)">
                 {{ $t('Revoke') }}
               </button>
             </template>
-            <button
-              v-else
-              class="btn btn-small"
-              :disabled="busyId === client.id"
-              @click="removeClient(client)"
-            >
-              {{ $t('Delete record') }}
+            <button v-else class="btn btn-small" :disabled="busyId === client.id" @click="removeClient(client)">
+              {{ $t('Delete') }}
             </button>
           </div>
         </div>
@@ -745,4 +690,14 @@ export default {
     }
   }
 }
+  .client-status { margin-left: 8px; font-size: 12px; }
+  .client-status.online { color: #2e7d32; }
+  .client-status.pending,
+  .client-status.connecting,
+  .client-status.retrying { color: #b26a00; }
+  .client-status.idle,
+  .client-status.revoked { color: #888; }
+  .btn.btn-connect { background: #2e7d32; color: #fff; }
+  .btn.btn-disconnect { background: #c62828; color: #fff; }
+  .btn.btn-reconnect { background: #f9a825; color: #222; }
 </style>

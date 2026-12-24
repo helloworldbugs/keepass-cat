@@ -28,7 +28,7 @@
  * with its period. HOTP answers `otp_unsupported`: the counter lives on the
  * server side, and returning a code without incrementing would desync it.
  *
- * Error codes: unauthorized, disabled, locked, denied, not_found, rate_limited,
+ * Error codes: unauthorized, disabled, locked, denied, not_found,
  * bad_request, otp_unsupported, not_supported.
  */
 
@@ -58,9 +58,9 @@ function createExtApi(deps) {
   var decrypt = deps.decrypt;
   var version = deps.version || '';
 
-  // Per-connection state: which client authenticated, and its sliding rate window.
+  // Per-connection state: which client authenticated. The client record carries
+  // the fixed scopes and group restriction this connection is allowed.
   var client = null;
-  var requestTimestamps = [];
 
   function audit(method, target, result) {
     extAccess.appendAudit({
@@ -69,19 +69,6 @@ function createExtApi(deps) {
       target: target,
       result: result,
     });
-  }
-
-  /* Sliding-window rate limit; the window is per connection, which is also per
-   * client because a bridge holds exactly one connection. */
-  function checkRateLimit(config) {
-    var limit = config.rateLimitPerMin || 60;
-    var now = Date.now();
-    requestTimestamps = requestTimestamps.filter(function (ts) {
-      return now - ts < 60000;
-    });
-    if (requestTimestamps.length >= limit) return false;
-    requestTimestamps.push(now);
-    return true;
   }
 
   /* Whether an entry is inside the configured group ACL. */
@@ -173,21 +160,20 @@ function createExtApi(deps) {
         client = resolved;
         audit('kc.auth', '', 'ok');
         announceSession();
-        return makeResult(id, authResult(config));
+        return makeResult(id, authResult());
       });
     }
     if (typeof params.bootstrap === 'string' && params.bootstrap) {
       return extAccess.consumeBootstrap(params.bootstrap).then(function (exchanged) {
         if (!exchanged) {
           audit('kc.auth', '', 'unauthorized');
-          return makeError(id, 'unauthorized', 'invalid or expired bootstrap code');
+          return makeError(id, 'unauthorized', 'invalid or already used pairing code');
         }
         client = exchanged.client;
         audit('kc.auth', '', 'paired');
         announceSession();
-        var result = authResult(config);
+        var result = authResult();
         result.sessionToken = exchanged.token;
-        result.tokenExpiresAt = exchanged.client.expiresAt;
         return makeResult(id, result);
       });
     }
@@ -196,20 +182,15 @@ function createExtApi(deps) {
 
   /* Published so the settings page can show who is connected right now. */
   function announceSession() {
-    extAccess.patchStatus({
-      authenticated: true,
-      clientId: client.id,
-      clientName: client.name,
-      error: '',
-    });
+    extAccess.patchClientStatus(client.id, { authenticated: true, error: '' });
   }
 
-  function authResult(config) {
+  function authResult() {
     return {
       protocol: PROTOCOL_VERSION,
       version: version,
       clientId: client.id,
-      scopes: config.scopes,
+      scopes: client.scopes || {},
     };
   }
 
@@ -408,23 +389,23 @@ function createExtApi(deps) {
       return extAccess.isClientActive(client.id).then(function (active) {
         if (!active) {
           audit(msg.method, '', 'revoked');
-          extAccess.patchStatus({
-            authenticated: false,
-            error: 'revoked or expired',
-          });
+          extAccess.patchClientStatus(client.id, { authenticated: false, error: 'revoked' });
           return {
-            response: makeError(id, 'unauthorized', 'this client was revoked or its token expired'),
+            response: makeError(id, 'unauthorized', 'this client was revoked'),
             authed: false,
             fatal: true,
           };
         }
-        if (!checkRateLimit(config)) {
-          audit(msg.method, '', 'rate_limited');
-          return { response: makeError(id, 'rate_limited', 'too many requests, slow down'), authed: true, fatal: false };
-        }
         extAccess.touchClient(client.id);
-        extAccess.patchStatus({ lastRequestAt: Date.now() });
-        return dispatch(id, msg.method, msg.params, config).then(function (response) {
+        extAccess.patchClientStatus(client.id, { lastRequestAt: Date.now() });
+        // Scopes and the group restriction are fixed on the client record at
+        // pairing time: this connection is allowed exactly what it was granted.
+        var clientConfig = Object.assign({}, config, {
+          scopes: client.scopes || {},
+          groupMode: client.groupMode || 'all',
+          groupIds: client.groupIds || [],
+        });
+        return dispatch(id, msg.method, msg.params, clientConfig).then(function (response) {
           return { response: response, authed: true, fatal: false };
         });
       });

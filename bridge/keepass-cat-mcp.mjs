@@ -36,10 +36,14 @@ import { createInterface } from 'node:readline';
 const PORT = parseInt(process.env.KEEPASS_CAT_PORT || '19455', 10);
 const BOOTSTRAP = process.env.KEEPASS_CAT_BOOTSTRAP || '';
 const CONFIG_DIR = join(homedir(), '.keepass-cat-mcp');
-const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
+// One token file per client (keyed by its port): several MCP clients run one
+// bridge each, and they must not overwrite each other's session token.
+const CONFIG_PATH =
+  process.env.KEEPASS_CAT_CONFIG || join(CONFIG_DIR, 'config-' + PORT + '.json');
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const REQUEST_TIMEOUT_MS = 15000;
 const MCP_PROTOCOL_VERSION = '2024-11-05';
+const BRIDGE_VERSION = '1.1.0';
 
 function log(...args) {
   // MCP stdio: stdout is protocol-only, so every diagnostic goes to stderr.
@@ -414,7 +418,7 @@ async function handleMcp(message) {
     return mcpResult(id, {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: { tools: {} },
-      serverInfo: { name: 'keepass-cat-mcp', version: '1.0.0' },
+      serverInfo: { name: 'keepass-cat-mcp', version: BRIDGE_VERSION },
     });
   }
   if (method === 'ping') {
@@ -435,7 +439,12 @@ async function handleMcp(message) {
       return mcpToolText(id, (err.code ? err.code + ': ' : '') + err.message, true);
     }
   }
-  // Notifications (initialized, cancelled, ...) and anything else: no response.
+  // An unknown *request* must still get an answer: some MCP clients probe with
+  // methods like server/discover and would otherwise wait until they time out.
+  if (id != null) {
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } };
+  }
+  // Notifications (initialized, cancelled, ...): no response.
   return null;
 }
 

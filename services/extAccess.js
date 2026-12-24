@@ -4,59 +4,47 @@
  * External access: the local-AI bridge's configuration and credentials.
  *
  * The extension exposes a read-only API to local MCP clients (DeepSeek Harness,
- * opencode, codex, Claude Code) over a loopback WebSocket. Everything about that
+ * opencode, codex, Claude Code) over loopback WebSockets. Everything about that
  * channel lives here so the background worker and the options page share one
  * source of truth:
  *
- * - config: master switch (default OFF), port, scopes, group ACL, token TTL,
- *   rate limit
- * - clients: one record per paired AI client. Only SHA-256(token) is stored; the
- *   raw token is shown once at pairing time and never recoverable afterwards.
- * - bootstrap: a one-time pairing code (15 minutes, single use). It is the only
- *   secret that ever appears in the copy-paste guide, so the long-lived token
- *   never enters a chat log.
+ * - config: master switch (default OFF). Per-client settings live on the client.
+ * - clients: one record per assigned (or pending) AI client. A pending record
+ *   holds a one-time pairing code (shown masked in the list, copied in full in
+ *   the guide); after pairing the code is replaced by SHA-256(token) and the
+ *   raw token is shown once and never recoverable again.
+ *   Each client has its own port, its own fixed permission scopes and group
+ *   restriction, and its own "wantConnected" flag (the user's connect button).
  * - audit: a bounded ring of the most recent requests, kept in a separate
- *   storage key so frequent writes do not rewrite the whole config blob.
+ *   storage key so frequent writes do not rewrite the whole client list.
  *
  * Storage layout (chrome.storage.local):
- *   extAccess       { enabled, port, scopes, groupMode, groupIds, tokenTtlDays, rateLimitPerMin }
- *   extAccessClients [ { id, name, tokenHash, createdAt, expiresAt, lastUsedAt, revokedAt } ]
- *   extAccessBootstrap { codeHash, name, expiresAt } | null
- *   extAccessAudit   [ { ts, client, method, target, result } ]   (newest first, max 500)
+ *   extAccess               { enabled }
+ *   extAccessClients        [ { id, name, port, code, codeHash, createdAt,
+ *                               scopes, groupMode, groupIds, tokenHash,
+ *                               pairedAt, lastUsedAt, revokedAt, wantConnected } ]
+ *   extAccessAudit          [ { ts, client, method, target, result } ]   (newest first, max 500)
+ *   extAccessSchemaVersion  2
+ * Runtime state (chrome.storage.session):
+ *   extAccessStatus         { [clientId]: { connected, authenticated, connectedAt,
+ *                                           lastRequestAt, error } }
+ *
+ * Schema 2 wipes everything from the single-port / global-policy version: those
+ * records had no port and no per-client scopes, so there is nothing sensible to
+ * migrate - users re-pair their clients.
  */
 
-const DEFAULTS = {
-  enabled: false,
-  port: 19455,
-  scopes: { groups: true, entries: true, otp: false, secrets: false },
-  groupMode: 'all',
-  groupIds: [],
-  tokenTtlSeconds: 7 * 24 * 3600,
-  rateLimitPerMin: 60,
-};
+const DEFAULT_PORT = 19455;
+const SCHEMA_VERSION = 2;
 
-const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
+const DEFAULTS = { enabled: false };
+const DEFAULT_SCOPES = { groups: true, entries: true, otp: false, secrets: false };
+
 const AUDIT_LIMIT = 500;
-
-/*
- * Token lifetimes, in seconds. Hours are included because a short-lived token is
- * the practical way to grant an AI a single session; there is no "forever"
- * option by design.
- */
-const TTL_OPTIONS_SECONDS = [
-  3600, // 1 hour
-  8 * 3600, // 8 hours
-  24 * 3600, // 1 day
-  3 * 24 * 3600, // 3 days
-  7 * 24 * 3600, // 7 days (default)
-  14 * 24 * 3600, // 14 days
-  30 * 24 * 3600, // 30 days
-];
-const DEFAULT_TTL_SECONDS = 7 * 24 * 3600;
 
 /* Live bridge status lives in session storage: it is per-run and must not be
  * persisted across browser restarts, but it does need to reach the options page
- * instantly. */
+ * instantly. Keyed by client id. */
 const STATUS_KEY = 'extAccessStatus';
 
 function storageGet(keys) {
@@ -110,29 +98,70 @@ function randomToken(prefix) {
   return prefix + '-' + hex.slice(0, 8) + '-' + hex.slice(8, 16) + '-' + hex.slice(16, 24) + '-' + hex.slice(24);
 }
 
+function normalizeScopes(raw) {
+  var s = raw || {};
+  return {
+    groups: s.groups !== false,
+    entries: s.entries !== false,
+    otp: !!s.otp,
+    secrets: !!s.secrets,
+  };
+}
+
+/* The smallest port from DEFAULT_PORT up that no current client uses. Deleting a
+ * client frees its port again. */
+function nextFreePort(clients) {
+  var used = {};
+  clients.forEach(function (c) {
+    if (c && c.port) used[c.port] = true;
+  });
+  var port = DEFAULT_PORT;
+  while (used[port]) port += 1;
+  return port;
+}
+
+function defaultStatus() {
+  return { connected: false, authenticated: false, connectedAt: 0, lastRequestAt: 0, error: '' };
+}
+
 function ExtAccess() {
   var exports = {};
+
+  /* ------------------------------------------------------------- schema reset */
+
+  /*
+   * Schema 2: the old single-port / global-policy records cannot be mapped to
+   * the per-client model, so they are dropped and the user pairs again.
+   */
+  exports.ensureSchema = function () {
+    return storageGet(['extAccessSchemaVersion']).then(function (items) {
+      if (items.extAccessSchemaVersion === SCHEMA_VERSION) return;
+      var localKeys = ['extAccess', 'extAccessClients', 'extAccessBootstrap', 'extAccessAudit'];
+      return new Promise(function (resolve) {
+        chrome.storage.local.remove(localKeys, function () {
+          resolve();
+        });
+      }).then(function () {
+        return new Promise(function (resolve) {
+          try {
+            chrome.storage.session.remove(STATUS_KEY, function () {
+              resolve();
+            });
+          } catch (e) {
+            resolve();
+          }
+        });
+      }).then(function () {
+        return storageSet({ extAccessSchemaVersion: SCHEMA_VERSION });
+      });
+    });
+  };
 
   /* ------------------------------------------------------------------ config */
 
   exports.getConfig = function () {
     return storageGet(['extAccess']).then(function (items) {
-      var stored = items.extAccess || {};
-      var config = Object.assign({}, DEFAULTS, stored);
-      config.scopes = Object.assign({}, DEFAULTS.scopes, stored.scopes || {});
-      // Older builds stored whole days only; keep those databases working by
-      // translating the field instead of dropping a user's choice.
-      if (typeof stored.tokenTtlSeconds !== 'number') {
-        var days = typeof stored.tokenTtlDays === 'number' ? stored.tokenTtlDays : 0;
-        config.tokenTtlSeconds = days > 0 ? days * 24 * 3600 : DEFAULT_TTL_SECONDS;
-      }
-      if (TTL_OPTIONS_SECONDS.indexOf(config.tokenTtlSeconds) < 0) {
-        config.tokenTtlSeconds = DEFAULT_TTL_SECONDS;
-      }
-      delete config.tokenTtlDays;
-      if (config.groupMode !== 'selected') config.groupMode = 'all';
-      if (!Array.isArray(config.groupIds)) config.groupIds = [];
-      return config;
+      return Object.assign({}, DEFAULTS, items.extAccess || {});
     });
   };
 
@@ -140,18 +169,10 @@ function ExtAccess() {
   exports.saveConfig = function (patch) {
     return exports.getConfig().then(function (config) {
       var next = Object.assign({}, config, patch);
-      if (patch.scopes) next.scopes = Object.assign({}, config.scopes, patch.scopes);
-      if (TTL_OPTIONS_SECONDS.indexOf(next.tokenTtlSeconds) < 0) {
-        next.tokenTtlSeconds = DEFAULT_TTL_SECONDS;
-      }
       return storageSet({ extAccess: next }).then(function () {
         return next;
       });
     });
-  };
-
-  exports.ttlOptions = function () {
-    return TTL_OPTIONS_SECONDS.slice();
   };
 
   /* ----------------------------------------------------------------- clients */
@@ -166,89 +187,93 @@ function ExtAccess() {
     return storageSet({ extAccessClients: clients });
   }
 
+  exports.defaultScopes = function () {
+    return Object.assign({}, DEFAULT_SCOPES);
+  };
+
   /*
-   * Creates a one-time bootstrap code for a new client named `name`. The raw
-   * code is returned (and shown in the guide the user copies); only its hash is
-   * kept. Any previous un-consumed code is replaced - it would be useless soon
-   * anyway.
+   * Creates a pending client: a name, an auto-assigned port, a one-time pairing
+   * code and this client's fixed permission scopes. Nothing is authenticated
+   * until the bridge exchanges the code for a session token.
    */
-  exports.createBootstrap = function (name) {
+  exports.createClient = function (name, options) {
     var clientName = String(name == null ? '' : name).trim();
-    // A blank name made every client indistinguishable in the list and in the
-    // audit log, so it is refused here as well as in the form.
     if (!clientName) return Promise.reject(new Error('A client name is required'));
+    options = options || {};
     var code = randomToken('KC1');
-    return sha256Hex(code).then(function (codeHash) {
-      return storageSet({
-        extAccessBootstrap: {
-          codeHash: codeHash,
+    return exports.listClients().then(function (clients) {
+      var port = nextFreePort(clients);
+      return sha256Hex(code).then(function (codeHash) {
+        var client = {
+          id: 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
           name: clientName,
-          expiresAt: Date.now() + BOOTSTRAP_TTL_MS,
-        },
-      }).then(function () {
-        return { code: code, expiresAt: Date.now() + BOOTSTRAP_TTL_MS };
+          port: port,
+          code: code,
+          codeHash: codeHash,
+          createdAt: Date.now(),
+          scopes: normalizeScopes(options.scopes),
+          groupMode: options.groupMode === 'selected' ? 'selected' : 'all',
+          groupIds: Array.isArray(options.groupIds) ? options.groupIds.slice() : [],
+          tokenHash: '',
+          pairedAt: 0,
+          lastUsedAt: 0,
+          revokedAt: 0,
+          wantConnected: false,
+        };
+        clients.push(client);
+        return saveClients(clients).then(function () {
+          return { client: client, code: code };
+        });
       });
     });
   };
 
   /*
-   * Exchanges a bootstrap code for a long-lived session token. Single use: a
-   * successful exchange consumes the code. Returns { client, token } or null.
-   * The token expires after the configured TTL (at most 30 days - there is no
-   * "forever" option by design).
+   * Exchanges a pairing code for a session token. Single use: a successful
+   * exchange consumes the code. Returns { client, token } or null.
    */
   exports.consumeBootstrap = function (code) {
     if (!code || typeof code !== 'string') return Promise.resolve(null);
-    return Promise.all([sha256Hex(code), storageGet(['extAccessBootstrap']), exports.getConfig()]).then(
-      function (results) {
-        var codeHash = results[0];
-        var bootstrap = results[1].extAccessBootstrap;
-        var config = results[2];
-        if (!bootstrap || bootstrap.codeHash !== codeHash) return null;
-        if (!bootstrap.expiresAt || bootstrap.expiresAt < Date.now()) return null;
+    return sha256Hex(code).then(function (codeHash) {
+      return exports.listClients().then(function (clients) {
+        var idx = -1;
+        for (var i = 0; i < clients.length; i++) {
+          if (!clients[i].tokenHash && !clients[i].revokedAt && clients[i].codeHash === codeHash) {
+            idx = i;
+            break;
+          }
+        }
+        if (idx < 0) return null;
         var token = randomToken('KCT');
         return sha256Hex(token).then(function (tokenHash) {
-          return exports.listClients().then(function (clients) {
-            var client = {
-              id: 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-              name: bootstrap.name,
-              tokenHash: tokenHash,
-              createdAt: Date.now(),
-              expiresAt: Date.now() + config.tokenTtlSeconds * 1000,
-              lastUsedAt: 0,
-              revokedAt: 0,
-            };
-            clients.push(client);
-            return Promise.all([saveClients(clients), storageSet({ extAccessBootstrap: null })]).then(
-              function () {
-                return { client: client, token: token };
-              }
-            );
+          clients[idx].tokenHash = tokenHash;
+          clients[idx].pairedAt = Date.now();
+          clients[idx].code = '';
+          clients[idx].codeHash = '';
+          return saveClients(clients).then(function () {
+            return { client: clients[idx], token: token };
           });
         });
-      }
-    );
+      });
+    });
   };
 
   /*
-   * Resolves a session token to its client, or null when the token is unknown,
-   * the client was revoked, or the token expired. An expired client is not
-   * deleted - the record stays visible in the list so the user sees it lapsed.
+   * Resolves a session token to its client, or null when the token is unknown
+   * or the client was revoked. There is no token expiry: a client stays usable
+   * until it is revoked or deleted.
    */
   exports.resolveToken = function (token) {
     if (!token || typeof token !== 'string') return Promise.resolve(null);
     return sha256Hex(token).then(function (tokenHash) {
       return exports.listClients().then(function (clients) {
-        var client = null;
         for (var i = 0; i < clients.length; i++) {
           if (clients[i].tokenHash === tokenHash) {
-            client = clients[i];
-            break;
+            if (clients[i].revokedAt) return null;
+            return clients[i];
           }
         }
-        if (!client || client.revokedAt) return null;
-        if (client.expiresAt && client.expiresAt < Date.now()) return null;
-        return client;
+        return null;
       });
     });
   };
@@ -266,23 +291,13 @@ function ExtAccess() {
     });
   };
 
-  /*
-   * Whether a client may still be used right now.
-   *
-   * Revoking has to take effect on *existing* connections too: an open
-   * WebSocket was authenticated once, and without this check the extension
-   * would keep serving it until the socket happened to drop. The background
-   * asks this on every request (and again when the client list changes) so a
-   * revoke closes the door immediately instead of eventually.
-   */
+  /* Whether a client may still be used right now (revoked clients may not). */
   exports.isClientActive = function (clientId) {
     if (!clientId) return Promise.resolve(false);
     return exports.listClients().then(function (clients) {
       for (var i = 0; i < clients.length; i++) {
         if (clients[i].id !== clientId) continue;
-        if (clients[i].revokedAt) return false;
-        if (clients[i].expiresAt && clients[i].expiresAt < Date.now()) return false;
-        return true;
+        return !clients[i].revokedAt;
       }
       return false;
     });
@@ -291,39 +306,36 @@ function ExtAccess() {
   exports.revokeClient = function (clientId) {
     return exports.listClients().then(function (clients) {
       clients.forEach(function (client) {
-        if (client.id === clientId && !client.revokedAt) client.revokedAt = Date.now();
+        if (client.id === clientId && !client.revokedAt) {
+          client.revokedAt = Date.now();
+          client.wantConnected = false;
+        }
       });
       return saveClients(clients);
     });
   };
 
-  /* A client is "inactive" once it can no longer authenticate: revoked or its
-   * token expired. Inactive records are only history and may be deleted. */
-  exports.isClientInactive = function (client) {
-    if (!client) return false;
-    if (client.revokedAt) return true;
-    return !!(client.expiresAt && client.expiresAt < Date.now());
-  };
-
-  /*
-   * Removes one client record. Only inactive records can go: deleting a live one
-   * would silently revoke it, and that has its own button.
-   */
+  /* Removes a client record (pending or revoked; a live client is revoked
+   * first by the page). The token, if any, stops resolving immediately. */
   exports.removeClient = function (clientId) {
     return exports.listClients().then(function (clients) {
-      var next = clients.filter(function (client) {
-        if (client.id !== clientId) return true;
-        return !exports.isClientInactive(client);
-      });
-      return saveClients(next);
+      return saveClients(
+        clients.filter(function (client) {
+          return client.id !== clientId;
+        })
+      );
     });
   };
 
-  /* Drops every inactive record in one go. */
+  exports.isClientInactive = function (client) {
+    return !!(client && client.revokedAt);
+  };
+
+  /* Drops every revoked record in one go. */
   exports.purgeInactiveClients = function () {
     return exports.listClients().then(function (clients) {
       var next = clients.filter(function (client) {
-        return !exports.isClientInactive(client);
+        return !client.revokedAt;
       });
       return saveClients(next).then(function () {
         return clients.length - next.length;
@@ -331,45 +343,56 @@ function ExtAccess() {
     });
   };
 
-  /* ------------------------------------------------------------------ status */
-
-  /*
-   * The live bridge state, kept in session storage so the options page can
-   * follow it in real time (chrome.storage.onChanged) without polling.
-   */
-  exports.getStatus = function () {
-    return sessionGet([STATUS_KEY]).then(function (items) {
-      return (
-        items[STATUS_KEY] || {
-          connected: false,
-          authenticated: false,
-          clientId: '',
-          clientName: '',
-          connectedAt: 0,
-          lastRequestAt: 0,
-          error: '',
+  /* The user's connect/disconnect intent for one client. */
+  exports.setWantConnected = function (clientId, want) {
+    return exports.listClients().then(function (clients) {
+      var changed = false;
+      clients.forEach(function (client) {
+        if (client.id === clientId) {
+          var value = !!want;
+          if (!!client.wantConnected !== value) {
+            client.wantConnected = value;
+            changed = true;
+          }
         }
-      );
+      });
+      return changed ? saveClients(clients) : null;
     });
   };
 
-  exports.patchStatus = function (patch) {
-    return exports.getStatus().then(function (status) {
-      var next = Object.assign({}, status, patch);
-      return sessionSet({ [STATUS_KEY]: next }).then(function () {
-        return next;
+  /* ------------------------------------------------------------------ status */
+
+  function readStatusMap() {
+    return sessionGet([STATUS_KEY]).then(function (items) {
+      var map = items[STATUS_KEY];
+      return map && typeof map === 'object' ? map : {};
+    });
+  }
+
+  exports.getStatusMap = function () {
+    return readStatusMap();
+  };
+
+  exports.getClientStatus = function (clientId) {
+    return readStatusMap().then(function (map) {
+      return Object.assign(defaultStatus(), map[clientId] || {});
+    });
+  };
+
+  exports.patchClientStatus = function (clientId, patch) {
+    return readStatusMap().then(function (map) {
+      map[clientId] = Object.assign(defaultStatus(), map[clientId] || {}, patch);
+      return sessionSet({ [STATUS_KEY]: map }).then(function () {
+        return map[clientId];
       });
     });
   };
 
-  exports.resetStatus = function () {
-    return exports.patchStatus({
-      connected: false,
-      authenticated: false,
-      clientId: '',
-      clientName: '',
-      connectedAt: 0,
-      error: '',
+  exports.clearClientStatus = function (clientId) {
+    return readStatusMap().then(function (map) {
+      if (!map[clientId]) return;
+      delete map[clientId];
+      return sessionSet({ [STATUS_KEY]: map });
     });
   };
 
@@ -441,4 +464,4 @@ function ExtAccess() {
   return exports;
 }
 
-export { ExtAccess, DEFAULTS as EXT_ACCESS_DEFAULTS };
+export { ExtAccess, DEFAULTS as EXT_ACCESS_DEFAULTS, DEFAULT_SCOPES as EXT_ACCESS_DEFAULT_SCOPES };

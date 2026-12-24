@@ -436,6 +436,25 @@ const zhCN: Record<string, string> = {
   'Save password prompt': '保存密码提示',
   'Offer to save a password after a login': '登录后提示保存密码',
   'When a login form is submitted with a password the vault does not have (or has a different one), the extension icon flashes and the popup offers to save or update the entry. Nothing is saved without your confirmation.': '提交登录表单时，如果密码库里没有这个密码（或密码不一致），扩展图标会闪烁，弹窗里会提示保存或更新条目。未经你确认不会保存任何内容。',
+    // External access: per-client model
+    'Assigned clients': '已分配客户端',
+    'pending pairing': '待配对',
+    'Connect': '连接',
+    'Disconnect': '断开',
+    'Reconnect': '重连',
+    'Copy guide': '复制指引',
+    'Port': '端口',
+    'Pairing code': '配对密钥',
+    'Connected': '已连接',
+    'Not connected': '未连接',
+    'Connecting...': '连接中…',
+    'Reconnecting...': '重连中…',
+    'Cannot reach the bridge. Is the MCP client running?': '连不上桥接——MCP 客户端启动了吗？',
+    'the pairing code or token was refused': '配对码或令牌被拒绝',
+    'External access is switched off': '外部访问已关闭',
+    'one-time pairing code': '一次性配对码',
+    'Paste the guide to the AI; it configures its own MCP server. The pairing code in it works once and does not expire.': '把指引粘贴给 AI，它就会配置好自己的 MCP 服务器。指引里的配对码只能使用一次，不会过期。',
+    'Delete this client?': '删除这个客户端？',
 };
 
 export default zhCN;
