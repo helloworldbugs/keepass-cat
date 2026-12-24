@@ -463,6 +463,7 @@ const zhCN: Record<string, string> = {
     'Copy failed - select the text and copy it by hand.': '复制失败——请手动复制文本。',
     'Assign new credential': '分配新凭据',
     'Credential name': '凭据名称',
+    'After assigning, use Copy guide below and paste it to the AI.': '分配后在下方「已分配凭据」里点「复制指引」，粘贴给 AI。',
 };
 
 export default zhCN;

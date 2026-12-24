@@ -380,13 +380,13 @@ export default {
               :placeholder="$t('Credential name')"
               @input="nameError = ''"
             >
-            <button class="btn" @click="generateGuide">
+            <button class="btn btn-assign" @click="generateGuide">
               {{ $t('Assign credentials') }}
             </button>
           </div>
           <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
           <p class="totp-note">
-            {{ $t('After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.') }}
+            {{ $t('After assigning, use Copy guide below and paste it to the AI.') }}
           </p>
         </div>
       </div>
@@ -635,8 +635,13 @@ export default {
       margin-top: 4px;
     }
   }
-  .error-text {
-    color: var(--keepass-cat-delete-hover);
+  .totp-note.error-text {
+    color: #c00;
+    font-weight: 500;
+  }
+  .btn.btn-assign {
+    background-color: var(--keepass-cat-blue, #0089ec);
+    color: #fff;
   }
   input.invalid {
     border-color: var(--keepass-cat-delete-hover);
