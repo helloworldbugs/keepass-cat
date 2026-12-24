@@ -483,6 +483,9 @@ const zhCN: Record<string, string> = {
     'No interactive terminal? Start it in the background and show the log (bridge.log):': '没有交互终端？用下面这行后台启动并看日志（bridge.log）：',
     'No interactive terminal? Use the Start-Process line below: it needs no stdin redirect and the process keeps running after the command returns. Success = a new listening log line AND Get-NetTCPConnection shows OwningProcess = this PID:': '没有交互终端？用下面这行 Start-Process 启动：不需要重定向 stdin，命令返回后进程仍持续运行。成功标准 = 出现新的 listening 日志行，且 Get-NetTCPConnection 的 OwningProcess 等于本次的 PID：',
     'Tell me once you see the listening line; I will click "Connect" in the extension to finish pairing. Do not call keepass_* tools or do any other testing - I will check that myself. If the log shows an authentication failed line, tell me the line and its time; do not retry.': '看到 listening 行后告诉我；我会在扩展里点「连接」完成配对。不要调用 keepass_* 工具或做其它测试——我自己会检查。如果日志出现 authentication failed 行，请把这行和时间告诉我，不要重试。',
+    '2. Add a stdio MCP server named keepass-cat to your MCP client. Whatever config format your client uses (JSON mcpServers, TOML, a CLI command, ...), these are the three things to fill in:': '2. 在你的 MCP 客户端里添加一个名为 keepass-cat 的 stdio 服务器。不管你的客户端用什么配置格式（JSON mcpServers、TOML、命令行…），填的都是这三样：',
+    '   Common JSON form (claude/cursor-style mcpServers; merge, do not overwrite other servers):': '   常见 JSON 形式（claude/cursor 风格的 mcpServers；合并，不要覆盖其它服务器）：',
+    '   If you cannot edit your client config, write that entry to mcp-config.json in the working directory (do not search other configs).': '   改不了客户端配置：把这个条目写进工作目录的 mcp-config.json（不要去搜索其它配置）。',
 };
 
 export default zhCN;
