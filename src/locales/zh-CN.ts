@@ -464,6 +464,8 @@ const zhCN: Record<string, string> = {
     'Assign new credential': '分配新凭据',
     'Credential name': '凭据名称',
     'After assigning, use Copy guide below and paste it to the AI.': '分配后在下方「已分配凭据」里点「复制指引」，粘贴给 AI。',
+    '3. Start the MCP server so the bridge is listening on 127.0.0.1:{0}, then tell me when it is listening.': '3. 启动 MCP 服务器，让桥接在 127.0.0.1:{0} 上监听；监听成功后告诉我。',
+    'Do not spend time testing or verifying the tools - I will check that myself.': '不要花时间测试或验证这些工具——我自己会检查。',
 };
 
 export default zhCN;
