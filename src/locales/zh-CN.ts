@@ -466,6 +466,14 @@ const zhCN: Record<string, string> = {
     'After assigning, use Copy guide below and paste it to the AI.': '分配后在下方「已分配凭据」里点「复制指引」，粘贴给 AI。',
     '3. Start the MCP server so the bridge is listening on 127.0.0.1:{0}, then tell me when it is listening.': '3. 启动 MCP 服务器，让桥接在 127.0.0.1:{0} 上监听；监听成功后告诉我。',
     'Do not spend time testing or verifying the tools - I will check that myself.': '不要花时间测试或验证这些工具——我自己会检查。',
+    'Set up the Keepass Cat read-only MCP bridge by following these 3 steps, then tell me when the port is listening:': '按下面 3 步配置 Keepass Cat 密码库的只读 MCP 接入；端口监听成功后告诉我：',
+    '1. Download the bridge script to ~/.keepass-cat-mcp/keepass-cat-mcp.mjs (create the folder; do not search for old copies):': '1. 把桥接脚本下载到 ~/.keepass-cat-mcp/keepass-cat-mcp.mjs（目录不存在就创建；不要去搜旧文件）：',
+    '2. Add this stdio MCP server to your client config (mcpServers-style entry; args uses the absolute path to the script):': '2. 在你的 MCP 客户端配置里添加这个 stdio 服务器条目（mcpServers 风格；args 用脚本的绝对路径）：',
+    '3. Start the MCP server (the client starts it, or run node <script> with those env vars) and confirm 127.0.0.1:{0} is listening - the log line says "listening on ...".': '3. 启动这个 MCP 服务器（客户端会拉起，或手动用这些环境变量运行 node 脚本），确认 127.0.0.1:{0} 已在监听——日志会打印 "listening on ..."。',
+    'Tell me once it is listening; I will click "Connect" in the extension to finish pairing.': '监听成功后告诉我；我会在扩展里点「连接」完成配对。',
+    'Do not call keepass_* tools or spend time testing or verifying - I will check that myself. If the log says the pairing code is invalid, tell me so I can assign a new one.': '不要调用 keepass_* 工具，也不要花时间测试或验证——我自己会检查。如果日志提示配对码无效，告诉我，我再重新分配一个。',
+    'This access is read-only; the granted scopes:': '这个接入是只读的，已授权的权限范围：',
+    'If ~/.keepass-cat-mcp/config-{0}.json already exists (an old token), delete it first.': '如果 ~/.keepass-cat-mcp/config-{0}.json 已存在（旧 token），请先删掉它。',
 };
 
 export default zhCN;
