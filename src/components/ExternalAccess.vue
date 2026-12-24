@@ -146,25 +146,27 @@ export default {
     buildGuide(client) {
       const bridgeUrl = 'https://raw.githubusercontent.com/helloworldbugs/keepass-cat/main/bridge/keepass-cat-mcp.mjs';
       const lines = [
-        this.$t('Set up the Keepass Cat read-only MCP bridge by following these 3 steps, then tell me when the port is listening:'),
+        this.$t('Set up the Keepass Cat read-only MCP bridge by following these steps, then tell me when the port is listening:'),
+        '',
+        this.$t('0. If ~/.keepass-cat-mcp/config-{0}.json already exists (an old token), delete it first. Check only that path; do not read or scan other old files.', client.port),
         '',
         this.$t('1. Download the bridge script to ~/.keepass-cat-mcp/keepass-cat-mcp.mjs (create the folder; do not search for old copies):'),
         '   PowerShell: New-Item -ItemType Directory -Force "$HOME\\.keepass-cat-mcp" | Out-Null; Invoke-WebRequest -UseBasicParsing -Uri "' + bridgeUrl + '" -OutFile "$HOME\\.keepass-cat-mcp\\keepass-cat-mcp.mjs"',
         '',
-        this.$t('2. Add this stdio MCP server to your client config (mcpServers-style entry; args uses the absolute path to the script):'),
+        this.$t('2. In your MCP client config, merge the "keepass-cat" entry into mcpServers (do not overwrite other servers). If you only deliver a config file, write it to mcp-config.json in the working directory:'),
         '   "keepass-cat": {',
         '     "command": "node",',
         '     "args": ["<absolute path to keepass-cat-mcp.mjs>"],',
         '     "env": { "KEEPASS_CAT_PORT": "' + client.port + '", "KEEPASS_CAT_BOOTSTRAP": "' + client.code + '" }',
         '   }',
         '',
-        this.$t('3. Start the MCP server (the client starts it, or run node <script> with those env vars) and confirm 127.0.0.1:{0} is listening - the log line says "listening on ...".', client.port),
-        this.$t('Tell me once it is listening; I will click "Connect" in the extension to finish pairing.'),
-        this.$t('Do not call keepass_* tools or spend time testing or verifying - I will check that myself. If the log says the pairing code is invalid, tell me so I can assign a new one.'),
+        this.$t('3. Start the MCP server: the client starts it from the config above, or run it manually in the foreground (a stdio server needs an open stdin - do not use < NUL or a short-lived parent):'),
+        '   $env:KEEPASS_CAT_PORT=\'' + client.port + '\'; $env:KEEPASS_CAT_BOOTSTRAP=\'' + client.code + '\'; node "$HOME\\.keepass-cat-mcp\\keepass-cat-mcp.mjs"',
+        this.$t('The log goes to stderr: the line "[keepass-cat-mcp] listening on 127.0.0.1:@PORT@" means success (empty stdout is normal). You may also check with Get-NetTCPConnection -State Listen -LocalPort @PORT@.').split('@PORT@').join(String(client.port)),
+        this.$t('Tell me once you see the listening line; I will click "Connect" in the extension to finish pairing. Do not call keepass_* tools or do any other testing - I will check that myself. If the log says the pairing code is invalid, tell me so I can assign a new one.'),
         '',
         this.$t('This access is read-only; the granted scopes:') + ' ' + this.scopeSummary(client.scopes) + '.',
         this.$t('Group restriction') + ': ' + this.groupSummary(client),
-        this.$t('If ~/.keepass-cat-mcp/config-{0}.json already exists (an old token), delete it first.', client.port),
       ];
       return lines.join('\n');
     },
