@@ -315,34 +315,23 @@ export default {
 
     <template v-if="config.enabled">
       <div class="box-bar roomy">
-        <h4>{{ $t('Pair a new client') }}</h4>
+        <h4>{{ $t('Assign new credential') }}</h4>
       </div>
       <div class="box-bar roomy lighter">
-        <div class="pair-row">
-          <input
-            v-model="newName"
-            type="text"
-            :class="{ invalid: nameError }"
-            :placeholder="$t('Client name, e.g. Claude Code')"
-            @input="nameError = ''"
-          >
-          <button class="btn" :disabled="!newName.trim()" @click="generateGuide">
-            {{ $t('Assign credentials') }}
-          </button>
+        <div class="new-cred-block">
+          <div class="switch" v-for="scope in scopeKeys" :key="scope">
+            <label>
+              <input type="checkbox" :checked="newScopes[scope]" @change="toggleNewScope(scope)">
+              <span class="lever" />
+              <span :class="{ 'secrets-warn': scope === 'secrets' }">{{ $t('scope.' + scope) }}</span>
+            </label>
+          </div>
+          <p class="totp-note">
+            {{ $t('OTP tools only ever return the current code, never the OTP secret. Passwords, notes and custom field values are all behind the last switch.') }}
+          </p>
         </div>
-        <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
 
-        <div class="switch" v-for="scope in scopeKeys" :key="scope">
-          <label>
-            <input type="checkbox" :checked="newScopes[scope]" @change="toggleNewScope(scope)">
-            <span class="lever" />
-            <span :class="{ 'secrets-warn': scope === 'secrets' }">{{ $t('scope.' + scope) }}</span>
-          </label>
-        </div>
-        <p class="totp-note">
-          {{ $t('OTP tools only ever return the current code, never the OTP secret. Passwords, notes and custom field values are all behind the last switch.') }}
-        </p>
-
+        <div class="new-cred-block">
         <label class="radio-row">
           <input
             type="radio"
@@ -380,10 +369,26 @@ export default {
             <span>{{ g.path }}</span>
           </label>
         </div>
+        </div>
 
-        <p class="totp-note">
-          {{ $t('After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.') }}
-        </p>
+        <div class="new-cred-block">
+          <div class="pair-row">
+            <input
+              v-model="newName"
+              type="text"
+              :class="{ invalid: nameError }"
+              :placeholder="$t('Credential name')"
+              @input="nameError = ''"
+            >
+            <button class="btn" @click="generateGuide">
+              {{ $t('Assign credentials') }}
+            </button>
+          </div>
+          <p v-if="nameError" class="totp-note error-text">{{ nameError }}</p>
+          <p class="totp-note">
+            {{ $t('After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.') }}
+          </p>
+        </div>
       </div>
 
       <div class="box-bar roomy" v-if="clients.length">
@@ -638,6 +643,12 @@ export default {
   }
   // Transient confirmation for the guide copy: the same floating strip the
   // popup uses, so feedback does not depend on reading the button label.
+  .new-cred-block {
+    margin-bottom: 16px;
+  }
+  .new-cred-block:last-child {
+    margin-bottom: 0;
+  }
   .copy-toast {
     position: fixed;
     left: 50%;

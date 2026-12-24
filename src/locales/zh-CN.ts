@@ -419,7 +419,7 @@ const zhCN: Record<string, string> = {
   'an unknown client': '未知客户端',
   'for {0}': '已持续 {0}',
   'Last session ended:': '上次会话结束：',
-  'A client name is required': '请填写客户端名称',
+  'A client name is required': '请填写凭据名称',
   '{0} hours': '{0} 小时',
   '1 day': '1 天',
   '{0}h {1}m': '{0} 小时 {1} 分',
@@ -461,6 +461,8 @@ const zhCN: Record<string, string> = {
     'Credentials assigned': '凭据已分配',
     'After assigning, use Copy guide below and paste it to the AI. The pairing code works once and does not expire.': '分配后在下方「已分配凭据」里点「复制指引」，粘贴给 AI；配对码只能使用一次，不会过期。',
     'Copy failed - select the text and copy it by hand.': '复制失败——请手动复制文本。',
+    'Assign new credential': '分配新凭据',
+    'Credential name': '凭据名称',
 };
 
 export default zhCN;
