@@ -2,6 +2,8 @@ import { isVisible, parseUrl } from '@/lib/utils.js';
 import { initInlineIcon } from './icon.js';
 import {
   collectFields,
+  collectInputs,
+  invalidateInputCache,
   qualifiesForUsernameOnly,
   hasVisibleFillablePasswordField,
   isElementInViewport,
@@ -44,6 +46,7 @@ window.__keepassCatMessageListener = function (message, sender, sendResponse) {
     // Matching asks each frame whether it holds a login form, so that a third-party
     // widget frame (captcha, Turnstile, payment) does not offer its own saved login
     // on a page that merely embeds it.
+    invalidateInputCache(document);
     var fields = collectFields(document, window);
     sendResponse({
       has:
@@ -186,6 +189,9 @@ var filler = (function () {
   var usernameCandidates = []; //visible, credential-signalled username fields (for the username-only path)
 
   function identifyPasswordFields() {
+    // Filling is a user action and the page may have changed (a shadow-DOM login
+    // form that rendered after the icon last scanned): start from a fresh list.
+    invalidateInputCache(document);
     var fields = collectFields(document, window);
     userPasswordPairs = fields.userPasswordPairs;
     lonelyPasswords = fields.lonelyPasswords;
@@ -374,7 +380,7 @@ initInlineIcon();
   // Google keeps it in a hidden <input type=email name=identifier>. Read a
   // candidate from such a field when the visible pairing found no username.
   function usernameFromPage() {
-    var inputs = document.getElementsByTagName('INPUT');
+    var inputs = collectInputs(document);
     for (var i = 0; i < inputs.length; i++) {
       var f = inputs[i];
       if (!f.value || f.type === 'password' || f.type === 'checkbox' || f.type === 'radio' || f.type === 'submit' || f.type === 'button') continue;
@@ -397,6 +403,7 @@ initInlineIcon();
 
   function capture() {
     try {
+      invalidateInputCache(document);
       var fields = collectFields(document, window);
       var pair = fields.priorityPair;
       if (!pair && fields.userPasswordPairs.length) pair = fields.userPasswordPairs[0];

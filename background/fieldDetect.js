@@ -10,6 +10,56 @@
  */
 import { isVisible } from '@/lib/utils.js';
 
+/*
+ * Shadow DOM.
+ *
+ * Login forms built with web components (archive.org's Lit login page, ...) live
+ * in an open shadow root; document.getElementsByTagName('INPUT') does not see
+ * them. collectInputs() walks the document and every open shadow root in
+ * shadow-including tree order (a username in a shadow root still precedes the
+ * password that follows it, so the pairing rules keep working).
+ *
+ * Walking the whole tree is O(elements) and the inline icon rescans on DOM
+ * mutations, so the result is cached per document. doc mutations drop the cache
+ * from the icon's MutationObserver; a focus inside a shadow root does the same,
+ * because the document observer cannot see shadow trees change.
+ */
+const inputCache = new WeakMap();
+
+export function invalidateInputCache(doc) {
+  inputCache.delete(doc || document);
+}
+
+function walkInputs(el, out) {
+  if (!el) return;
+  if (el.tagName === 'INPUT') out.push(el);
+  const shadow = el.shadowRoot;
+  if (shadow) {
+    for (let c = shadow.firstElementChild; c; c = c.nextElementSibling) walkInputs(c, out);
+  }
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) walkInputs(c, out);
+}
+
+export function collectInputs(doc) {
+  const document_ = doc || document;
+  let cached = inputCache.get(document_);
+  if (cached) return cached;
+  const out = [];
+  walkInputs(document_.documentElement, out);
+  inputCache.set(document_, out);
+  return out;
+}
+
+// document.activeElement is the shadow host when focus is inside its shadow
+// tree; follow it down to the real focused field.
+function deepActiveElement(doc) {
+  let active = doc.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
 // Parse autocomplete as a whitespace-separated, lowercased token list so e.g.
 // "section-x shipping username webauthn" still matches "username".
 function autocompleteTokens(field) {
@@ -27,7 +77,7 @@ function autocompleteTokens(field) {
 // treated as usable. Document-wide by design, like the email-ish evidence
 // check below.
 export function hasGenuineCurrentPasswordField(doc) {
-  var inputs = (doc || document).getElementsByTagName('INPUT');
+  var inputs = collectInputs(doc);
   for (var i = 0; i < inputs.length; i++) {
     var field = inputs[i];
     if ((field.getAttribute('type') || '').toLowerCase() !== 'password') continue;
@@ -73,7 +123,7 @@ export function isFillableField(field, doc) {
 // rendered; sign-up/registration steps have a visible one and must not get the
 // username filled.
 export function hasVisibleFillablePasswordField(doc) {
-  var inputs = (doc || document).getElementsByTagName('INPUT');
+  var inputs = collectInputs(doc);
   for (var i = 0; i < inputs.length; i++) {
     var field = inputs[i];
     if ((field.getAttribute('type') || '').toLowerCase() !== 'password') continue;
@@ -164,10 +214,8 @@ export function collectFields(doc, win) {
   var priorityPair = null;
   var usernameCandidates = [];
 
-  var inputList = Array.from(document_.getElementsByTagName('INPUT'));
-
-  // Method 1 - based on focused field (the thing your cursor is in)
-  var activeElem = document_.activeElement;
+  var inputList = collectInputs(document_);
+  var activeElem = deepActiveElement(document_);
   var focusedIndex = inputList.indexOf(activeElem);
   if (inputList.length && focusedIndex >= 0 && isFillableField(activeElem, document_)) {
     var pair = {},

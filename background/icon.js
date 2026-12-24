@@ -17,7 +17,13 @@
  * and React/Vue-safe writes stay in one place.
  */
 
-import { collectFields, hasVisibleFillablePasswordField, qualifiesForUsernameOnly } from './fieldDetect.js';
+import {
+  collectFields,
+  collectInputs,
+  hasVisibleFillablePasswordField,
+  invalidateInputCache,
+  qualifiesForUsernameOnly,
+} from './fieldDetect.js';
 
 const ICON_SIZE = 26;
 const ICON_INSET = 5;
@@ -474,7 +480,7 @@ export function initInlineIcon() {
     for (let i = 0; i < anchors.length; i++) {
       if (anchors[i].value) return true;
     }
-    const inputs = document.getElementsByTagName('input');
+    const inputs = collectInputs(document);
     for (let j = 0; j < inputs.length; j++) {
       const field = inputs[j];
       if ((field.getAttribute('type') || '').toLowerCase() !== 'password') continue;
@@ -515,8 +521,18 @@ export function initInlineIcon() {
   /* ----------------------------------------------------------------- wiring */
 
   document.addEventListener('focusin', function (event) {
-    const target = event.target;
+    // A focus inside an open shadow root is retargeted to its host for document
+    // listeners: only composedPath()[0] is the real input. The document
+    // MutationObserver cannot see shadow trees change either, so a shadow focus
+    // drops the cached input list and schedules a scan (the login form may have
+    // rendered there since the last scan).
+    const path = event.composedPath ? event.composedPath() : [];
+    const target = path.length ? path[0] : event.target;
     if (!(target instanceof HTMLInputElement)) return;
+    if (target.getRootNode && target.getRootNode() !== document) {
+      invalidateInputCache(document);
+      scheduleScan();
+    }
     // The icon now lives on the username field, so a password-only check would
     // miss the moment the user starts typing a username.
     const isCredentialField =
@@ -563,6 +579,9 @@ export function initInlineIcon() {
 
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(function (records) {
+      // The DOM changed: the cached input list (which includes open shadow
+      // roots) is stale now.
+      invalidateInputCache(document);
       // Ignore our own hosts: they are appended to <html> and would otherwise
       // schedule a scan for every icon we add or remove.
       for (let i = 0; i < records.length; i++) {
